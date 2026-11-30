@@ -44,7 +44,7 @@ STAC_VERSION = "1.0.0"
 CALLER_PARAMETERS = ("_openeo_user", "_openeo_tile_store")
 
 #: Prefix of the parameter names that only the server sets. A name with this
-#: prefix is never read from a request.
+#: prefix is never read from a request or from a declared parameter default.
 RESERVED_PARAMETER_PREFIX = "_openeo_"
 
 
@@ -411,6 +411,7 @@ class EndpointsFactory(BaseFactory):
             "tile_y": y,
             "tile_z": z,
             "_openeo_user": user,
+            "_openeo_service_id": service["id"],
         }
         if self.tile_store:
             parameters["_openeo_tile_store"] = self.tile_store
@@ -418,7 +419,11 @@ class EndpointsFactory(BaseFactory):
         # now,with the default parameters from the service configuration, We will fill the default values
         for param in process.get("parameters") or []:
             param_name = param.get("name")
-            if param_name and param_name not in parameters:
+            if (
+                isinstance(param_name, str)
+                and param_name not in parameters
+                and not param_name.startswith(RESERVED_PARAMETER_PREFIX)
+            ):
                 default_value = param.get("default")
                 if default_value is not None:
                     parameters[param_name] = default_value
@@ -1728,7 +1733,11 @@ class EndpointsFactory(BaseFactory):
             parameters = query_params.copy()
             for param in process.get("parameters") or []:
                 param_name = param.get("name")
-                if param_name and param_name not in parameters:
+                if (
+                    isinstance(param_name, str)
+                    and param_name not in parameters
+                    and not param_name.startswith(RESERVED_PARAMETER_PREFIX)
+                ):
                     default_value = param.get("default")
                     if default_value is not None:
                         parameters[param_name] = default_value

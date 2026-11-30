@@ -148,7 +148,10 @@ def test_claim_tile(store):
         stage="claim",
         store=store,
         service_id="test_service",
-        named_parameters={"_openeo_user": User(user_id="test_user")},
+        named_parameters={
+            "_openeo_user": User(user_id="test_user"),
+            "_openeo_service_id": "test_service",
+        },
     )
 
     assert isinstance(result, dict)
@@ -168,7 +171,10 @@ def test_release_tile(store):
         stage="claim",
         store=store,
         service_id="test_service",
-        named_parameters={"_openeo_user": User(user_id="test_user")},
+        named_parameters={
+            "_openeo_user": User(user_id="test_user"),
+            "_openeo_service_id": "test_service",
+        },
     )
 
     # Then release it
@@ -179,7 +185,10 @@ def test_release_tile(store):
         stage="release",
         store=store,
         service_id="test_service",
-        named_parameters={"_openeo_user": User(user_id="test_user")},
+        named_parameters={
+            "_openeo_user": User(user_id="test_user"),
+            "_openeo_service_id": "test_service",
+        },
     )
 
     assert result["stage"] == "released"
@@ -195,7 +204,10 @@ def test_submit_tile(store):
         stage="claim",
         store=store,
         service_id="test_service",
-        named_parameters={"_openeo_user": User(user_id="test_user")},
+        named_parameters={
+            "_openeo_user": User(user_id="test_user"),
+            "_openeo_service_id": "test_service",
+        },
     )
 
     # Then submit it
@@ -206,7 +218,10 @@ def test_submit_tile(store):
         stage="submit",
         store=store,
         service_id="test_service",
-        named_parameters={"_openeo_user": User(user_id="test_user")},
+        named_parameters={
+            "_openeo_user": User(user_id="test_user"),
+            "_openeo_service_id": "test_service",
+        },
     )
 
     assert result["x"] == claimed["x"]
@@ -225,7 +240,10 @@ def test_invalid_stage(store):
             stage="invalid",
             store=store,
             service_id="test_service",
-            named_parameters={"_openeo_user": User(user_id="test_user")},
+            named_parameters={
+                "_openeo_user": User(user_id="test_user"),
+                "_openeo_service_id": "test_service",
+            },
         )
 
 
@@ -239,7 +257,10 @@ def test_no_tiles_available(store):
             stage="claim",
             store=store,
             service_id="test_service",
-            named_parameters={"_openeo_user": User(user_id="test_user")},
+            named_parameters={
+                "_openeo_user": User(user_id="test_user"),
+                "_openeo_service_id": "test_service",
+            },
         )
 
 
@@ -253,7 +274,10 @@ def test_release_not_assigned(store):
             stage="release",
             store=store,
             service_id="test_service",
-            named_parameters={"_openeo_user": User(user_id="test_user")},
+            named_parameters={
+                "_openeo_user": User(user_id="test_user"),
+                "_openeo_service_id": "test_service",
+            },
         )
 
 
@@ -267,7 +291,10 @@ def test_submit_not_assigned(store):
             stage="submit",
             store=store,
             service_id="test_service",
-            named_parameters={"_openeo_user": User(user_id="test_user")},
+            named_parameters={
+                "_openeo_user": User(user_id="test_user"),
+                "_openeo_service_id": "test_service",
+            },
         )
 
 
@@ -281,7 +308,10 @@ def test_unauthorized_release(store):
         stage="claim",
         store=store,
         service_id="test_service",
-        named_parameters={"_openeo_user": User(user_id="user1")},
+        named_parameters={
+            "_openeo_user": User(user_id="user1"),
+            "_openeo_service_id": "test_service",
+        },
     )
 
     # Second user tries to release it
@@ -293,7 +323,10 @@ def test_unauthorized_release(store):
             stage="release",
             store=store,
             service_id="test_service",
-            named_parameters={"_openeo_user": User(user_id="user2")},
+            named_parameters={
+                "_openeo_user": User(user_id="user2"),
+                "_openeo_service_id": "test_service",
+            },
         )
 
 
@@ -307,7 +340,10 @@ def test_unauthorized_submit(store):
         stage="claim",
         store=store,
         service_id="test_service",
-        named_parameters={"_openeo_user": User(user_id="user1")},
+        named_parameters={
+            "_openeo_user": User(user_id="user1"),
+            "_openeo_service_id": "test_service",
+        },
     )
 
     # Second user tries to submit it
@@ -319,7 +355,10 @@ def test_unauthorized_submit(store):
             stage="submit",
             store=store,
             service_id="test_service",
-            named_parameters={"_openeo_user": User(user_id="user2")},
+            named_parameters={
+                "_openeo_user": User(user_id="user2"),
+                "_openeo_service_id": "test_service",
+            },
         )
 
 
@@ -333,7 +372,10 @@ def test_force_release_submitted_tile(store):
         stage="claim",
         store=store,
         service_id="test_service",
-        named_parameters={"_openeo_user": User(user_id="test_user")},
+        named_parameters={
+            "_openeo_user": User(user_id="test_user"),
+            "_openeo_service_id": "test_service",
+        },
     )
     tile_assignment(
         zoom=12,
@@ -342,7 +384,10 @@ def test_force_release_submitted_tile(store):
         stage="submit",
         store=store,
         service_id="test_service",
-        named_parameters={"_openeo_user": User(user_id="test_user")},
+        named_parameters={
+            "_openeo_user": User(user_id="test_user"),
+            "_openeo_service_id": "test_service",
+        },
     )
 
     # Force release the tile - this should work even though it's submitted
@@ -353,7 +398,10 @@ def test_force_release_submitted_tile(store):
         stage="force-release",
         store=store,
         service_id="test_service",
-        named_parameters={"_openeo_user": User(user_id="test_user")},
+        named_parameters={
+            "_openeo_user": User(user_id="test_user"),
+            "_openeo_service_id": "test_service",
+        },
     )
 
     assert result["x"] == claimed["x"]
@@ -375,7 +423,10 @@ def test_force_release_nonexistent_tile(store):
             stage="force-release",
             store=store,
             service_id="test_service",
-            named_parameters={"_openeo_user": User(user_id="test_user")},
+            named_parameters={
+                "_openeo_user": User(user_id="test_user"),
+                "_openeo_service_id": "test_service",
+            },
         )
 
 
@@ -389,7 +440,10 @@ def test_update_tile(store):
         stage="claim",
         store=store,
         service_id="test_service",
-        named_parameters={"_openeo_user": User(user_id="test_user")},
+        named_parameters={
+            "_openeo_user": User(user_id="test_user"),
+            "_openeo_service_id": "test_service",
+        },
     )
 
     # Update the tile with additional data
@@ -401,7 +455,10 @@ def test_update_tile(store):
         stage="update",
         store=store,
         service_id="test_service",
-        named_parameters={"_openeo_user": User(user_id="test_user")},
+        named_parameters={
+            "_openeo_user": User(user_id="test_user"),
+            "_openeo_service_id": "test_service",
+        },
         data=json_data,
     )
 
@@ -426,7 +483,10 @@ def test_update_tile_not_assigned(store):
             stage="update",
             store=store,
             service_id="test_service",
-            named_parameters={"_openeo_user": User(user_id="test_user")},
+            named_parameters={
+                "_openeo_user": User(user_id="test_user"),
+                "_openeo_service_id": "test_service",
+            },
             data={"progress": 50},
         )
 
@@ -441,7 +501,10 @@ def test_unauthorized_update(store):
         stage="claim",
         store=store,
         service_id="test_service",
-        named_parameters={"_openeo_user": User(user_id="user1")},
+        named_parameters={
+            "_openeo_user": User(user_id="user1"),
+            "_openeo_service_id": "test_service",
+        },
     )
 
     # Second user tries to update it
@@ -453,14 +516,24 @@ def test_unauthorized_update(store):
             stage="update",
             store=store,
             service_id="test_service",
-            named_parameters={"_openeo_user": User(user_id="user2")},
+            named_parameters={
+                "_openeo_user": User(user_id="user2"),
+                "_openeo_service_id": "test_service",
+            },
             data={"progress": 50},
         )
 
 
 def test_tiles_summary_empty(store):
     """Test getting summary of tiles when there are no tiles."""
-    summary = tiles_summary(store=store, service_id="test_service")
+    summary = tiles_summary(
+        store=store,
+        service_id="test_service",
+        named_parameters={
+            "_openeo_user": User(user_id="test_user"),
+            "_openeo_service_id": "test_service",
+        },
+    )
 
     assert isinstance(summary, List)
 
@@ -475,7 +548,10 @@ def test_tiles_summary_with_tiles(store):
         stage="claim",
         store=store,
         service_id="test_service",
-        named_parameters={"_openeo_user": User(user_id="user1")},
+        named_parameters={
+            "_openeo_user": User(user_id="user1"),
+            "_openeo_service_id": "test_service",
+        },
     )
 
     # Claim and submit a tile for user2
@@ -486,7 +562,10 @@ def test_tiles_summary_with_tiles(store):
         stage="claim",
         store=store,
         service_id="test_service",
-        named_parameters={"_openeo_user": User(user_id="user2")},
+        named_parameters={
+            "_openeo_user": User(user_id="user2"),
+            "_openeo_service_id": "test_service",
+        },
     )
     tile_assignment(
         zoom=12,
@@ -495,7 +574,10 @@ def test_tiles_summary_with_tiles(store):
         stage="submit",
         store=store,
         service_id="test_service",
-        named_parameters={"_openeo_user": User(user_id="user2")},
+        named_parameters={
+            "_openeo_user": User(user_id="user2"),
+            "_openeo_service_id": "test_service",
+        },
     )
 
     # Add metadata to tile2
@@ -507,11 +589,21 @@ def test_tiles_summary_with_tiles(store):
         stage="update",
         store=store,
         service_id="test_service",
-        named_parameters={"_openeo_user": User(user_id="user2")},
+        named_parameters={
+            "_openeo_user": User(user_id="user2"),
+            "_openeo_service_id": "test_service",
+        },
         data={"metadata": metadata},
     )
 
-    summary = tiles_summary(store=store, service_id="test_service")
+    summary = tiles_summary(
+        store=store,
+        service_id="test_service",
+        named_parameters={
+            "_openeo_user": User(user_id="test_user"),
+            "_openeo_service_id": "test_service",
+        },
+    )
 
     # Check
     assert isinstance(summary, List)

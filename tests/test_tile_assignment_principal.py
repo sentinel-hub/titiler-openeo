@@ -30,7 +30,7 @@ def call(store, stage, user, **kwargs):
         stage=stage,
         store=store,
         service_id=SERVICE,
-        named_parameters={"_openeo_user": user},
+        named_parameters={"_openeo_user": user, "_openeo_service_id": SERVICE},
         **kwargs,
     )
 
@@ -109,7 +109,11 @@ def test_graph_user_id_is_ignored(store):
     graph = OpenEOProcessGraph(pg_data={"process_graph": pg}).to_callable(
         process_registry=process_registry
     )
-    params = {"_openeo_user": BOB, "_openeo_tile_store": store}
+    params = {
+        "_openeo_user": BOB,
+        "_openeo_tile_store": store,
+        "_openeo_service_id": SERVICE,
+    }
     with pytest.raises(TileNotAssignedError):
         graph(named_parameters=params)
     assert store.get_user_tile(SERVICE, "alice") is not None
@@ -134,5 +138,11 @@ def test_graph_without_user_id_argument(store):
     graph = OpenEOProcessGraph(pg_data={"process_graph": pg}).to_callable(
         process_registry=process_registry
     )
-    graph(named_parameters={"_openeo_user": BOB, "_openeo_tile_store": store})
+    graph(
+        named_parameters={
+            "_openeo_user": BOB,
+            "_openeo_tile_store": store,
+            "_openeo_service_id": SERVICE,
+        }
+    )
     assert store.get_user_tile(SERVICE, "bob") is not None
