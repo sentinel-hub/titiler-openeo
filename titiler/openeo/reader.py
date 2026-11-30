@@ -1069,18 +1069,21 @@ def _check_pixel_limit(
     height: Optional[int],
     items_count: int,
     bands_count: int,
+    tile_buffer: Optional[float] = None,
 ) -> None:
     """Check if pixel count exceeds maximum allowed.
 
     For mosaics, items with the same datetime are counted only once since they
-    will be combined into a single mosaic.
+    will be combined into a single mosaic. A `tile_buffer` is read on each
+    side of the image, so it is part of the size.
     """
     # A fresh instance, not the module-level one: the limit is read from the
     # environment at call time (tests set it with `monkeypatch.setenv`).
     processing_settings = ProcessingSettings()
 
-    width_int = int(width or 0)
-    height_int = int(height or 0)
+    padding = int(2 * tile_buffer) if tile_buffer else 0
+    width_int = int(width or 0) + padding
+    height_int = int(height or 0) + padding
 
     pixel_count = width_int * height_int * items_count * bands_count
     if pixel_count > processing_settings.max_pixels:
@@ -1272,6 +1275,7 @@ def _estimate_output_dimensions(
     target_crs: Optional[Union[int, str, rasterio.crs.CRS]] = None,
     reader_cls: Optional[ReaderCls] = None,
     assets: Optional[Sequence[AssetType]] = None,
+    tile_buffer: Optional[float] = None,
 ) -> Dims:
     """
     Estimate output dimensions based on items and spatial extent.
@@ -1291,6 +1295,8 @@ def _estimate_output_dimensions(
             (`LoadCollection._bands_to_assets`). Resolutions are looked up on
             these assets, and the pixel limit still counts ``bands``. None:
             each band name is the asset name.
+        tile_buffer: Pixels read on each side of the output. The pixel limit
+            counts them; the returned width and height do not include them.
 
     Returns:
         Dictionary containing:
@@ -1357,6 +1363,7 @@ def _estimate_output_dimensions(
             height,
             len(cube_resolutions),
             len(max(cube_resolutions.values(), key=len)) if cube_resolutions else 0,
+            tile_buffer=tile_buffer,
         )
 
     return Dims(

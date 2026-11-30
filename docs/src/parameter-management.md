@@ -64,6 +64,8 @@ GET /result?bbox={"west":10.0,"east":20.0,"north":50.0,"south":40.0}
 GET /services/xyz/{service_id}/tiles/{z}/{x}/{y}?time_range=["2024-01-01","2024-06-30"]&bands=["red","green","blue"]
 ```
 
+On the XYZ tile endpoint, a query parameter is read only if the process of the service declares it in `parameters`. Other query parameters are ignored. See [XYZ Tile Service](#get-servicesxyzservice_idtileszxy-xyz-tile-service).
+
 ### 3. Reserved System Parameters
 
 Automatically injected parameters that provide system context:
@@ -75,13 +77,16 @@ Automatically injected parameters that provide system context:
 | `spatial_extent_*`           | Tile boundary coordinates | XYZ services only | Deprecated. Will be removed in a future release. Use `bounding_box` instead. |
 | `tile_x`, `tile_y`, `tile_z` | Tile coordinates          | XYZ services only |                                                                              |
 | `bounding_box`               | Tile bounding box object  | XYZ services only |                                                                              |
+| `target_crs`                 | Tile matrix set CRS       | XYZ services only |                                                                              |
+
+The server sets these parameters. A request can't change them: the query string never sets a parameter that starts with `_openeo_`, and on the XYZ tile endpoint the tile parameters always describe the requested tile.
 
 ## Parameter Resolution Priority
 
 Parameters are resolved in the following order (highest to lowest priority):
 
-1. **Query Parameters**: Values passed in the URL query string
-2. **System Parameters**: Automatically injected reserved parameters
+1. **System Parameters**: Automatically injected reserved parameters
+2. **Query Parameters**: Values passed in the URL query string
 3. **Default Values**: Default values defined in the process graph parameters
 4. **Process Defaults**: Built-in default values from process implementations
 
@@ -143,7 +148,37 @@ GET /services/xyz/abc123/tiles/10/512/341?temporal_extent=["2024-06-01","2024-06
 
 - Automatic spatial parameter injection (tile bounds, coordinates)
 - Tile-specific context parameters
-- Same query parameter and default value support as `/result`
+- Query parameters and default values for the parameters that the service declares
+
+A tile of a `public` service can be requested without credentials, so the tile endpoint reads only the query parameters that the service author declared. For a query parameter to have an effect:
+
+1. Declare it in `parameters` of the process of the service.
+2. Use it in the process graph with `from_parameter`.
+
+```json
+{
+  "process_graph": {
+    "load1": {
+      "process_id": "load_collection",
+      "arguments": {
+        "id": "S2",
+        "spatial_extent": { "from_parameter": "bounding_box" },
+        "temporal_extent": { "from_parameter": "temporal_extent" }
+      },
+      "result": true
+    }
+  },
+  "parameters": [
+    {
+      "name": "temporal_extent",
+      "schema": { "type": "array" },
+      "default": ["2023-01-01", "2023-12-31"]
+    }
+  ]
+}
+```
+
+With this service, `?temporal_extent=[...]` sets the temporal extent. A query parameter that is not declared (for example a cache key that a map client adds) is ignored. The reserved parameters in the table above always come from the requested tile, also when the service declares a parameter with the same name.
 
 ## Parameter Validation
 
@@ -477,7 +512,9 @@ A few properties worth knowing:
    ?cloud_cover=20
    ```
 
-4. **Reserved Parameter Conflicts**: Don't define parameters that conflict with reserved names (`_openeo_*`, `spatial_extent_*`, `tile_*`).
+4. **Reserved Parameter Conflicts**: Don't define parameters that conflict with reserved names (`_openeo_*`, `spatial_extent_*`, `tile_*`). On the XYZ tile endpoint, the server sets the reserved parameters for each tile, and a query parameter with the same name is ignored.
+
+5. **Query Parameter Has No Effect on a Tile**: The XYZ tile endpoint reads only the parameters that the service declares in `parameters`. Declare the parameter, and use it with `from_parameter`.
 
 ### Debugging
 

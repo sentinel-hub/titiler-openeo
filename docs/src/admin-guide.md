@@ -60,6 +60,7 @@ TITILER_OPENEO_PC_TIMEOUT=10  # Per-request timeout when minting a token
 ```bash
 TITILER_OPENEO_PROCESSING_MAX_PIXELS=100000000
 TITILER_OPENEO_PROCESSING_MAX_ITEMS=20
+TITILER_OPENEO_PROCESSING_MAX_TILE_BUFFER=64
 ```
 
 ##### Scale and offset
@@ -179,8 +180,13 @@ These settings apply to the collection list, the collection metadata and the col
 
 To prevent resource exhaustion:
 
-- `TITILER_OPENEO_PROCESSING_MAX_PIXELS`: Maximum allowed pixels for image processing
+- `TITILER_OPENEO_PROCESSING_MAX_PIXELS`: Maximum allowed pixels for image processing. The pixels of the `tile_buffer` count.
 - `TITILER_OPENEO_PROCESSING_MAX_ITEMS`: Maximum number of items (STAC items from a API search) in a request
+- `TITILER_OPENEO_PROCESSING_MAX_TILE_BUFFER`: Maximum `tile_buffer` of `load_collection` and `load_stac`, in pixels (default: 64). The buffer is read on each side of the image. Increase it only if a process needs a larger overlap.
+
+The XYZ tile endpoint reads only the query parameters that a service declares, and it always loads the requested tile at the tile size of the service. See [Parameter Management](parameter-management.md#get-servicesxyzservice_idtileszxy-xyz-tile-service).
+
+The `options` of `save_result` are limited to the parameters that `GET /file_formats` lists for the format. The size, the bands and the data type of the output always come from the data.
 
 ### Tile Request Cancellation
 

@@ -1,14 +1,16 @@
 """Test titiler.openeo.processes.implementations.formats."""
 
+import io
 import json
 from datetime import datetime, timezone
 
 import numpy
 import pytest
+import rasterio
 from openeo_pg_parser_networkx.process_registry import Process
 from rio_tiler.models import ImageData
 
-from titiler.openeo.errors import FormatUnsuitable
+from titiler.openeo.errors import FormatUnsuitable, ProcessParameterInvalid
 from titiler.openeo.models.openapi import FileFormats
 from titiler.openeo.processes.implementations.core import process
 from titiler.openeo.processes.implementations.data_model import RasterStack
@@ -185,6 +187,101 @@ def test_file_formats_document():
     assert output["GTiff"]["gis_data_types"] == ["raster"]
     assert output["GeoJSON"]["gis_data_types"] == ["vector"]
     assert output["JSON"]["gis_data_types"] == ["vector", "other"]
+
+
+def _raster() -> ImageData:
+    return ImageData(
+        numpy.ma.array(numpy.full((1, 16, 16), 7, dtype="uint8")),
+        bounds=(0, 0, 1, 1),
+        crs="epsg:4326",
+    )
+
+
+def _profile(data: bytes) -> dict:
+    with rasterio.open(io.BytesIO(data)) as src:
+        return src.profile
+
+
+@pytest.mark.parametrize(
+    "format,options",
+    [
+        ("png", {"width": 32, "height": 32}),
+        ("png", {"driver": "GTiff"}),
+        ("png", {"count": 3}),
+        ("png", {"dtype": "uint16"}),
+        ("png", {"quality": 50}),
+        ("jpeg", {"zlevel": 1}),
+        ("jpeg", {"add_mask": False}),
+        ("gtiff", {"width": 32}),
+        ("gtiff", {"crs": "EPSG:3857"}),
+        ("gtiff", {"transform": [1, 0, 0, 0, -1, 0]}),
+        ("gtiff", {"blockxsize": 16}),
+        ("json", {"indent": 2}),
+    ],
+)
+def test_encode_refuses_unsupported_options(format, options):
+    """Only the options that the format lists are accepted."""
+    data = {"a": 1} if format == "json" else _raster()
+    with pytest.raises(ProcessParameterInvalid, match="is not supported"):
+        encode(data, format, options)
+
+
+@pytest.mark.parametrize(
+    "format,options",
+    [
+        ("png", {"zlevel": 0}),
+        ("png", {"zlevel": 10}),
+        ("png", {"zlevel": "9"}),
+        ("png", {"zlevel": True}),
+        ("png", {"datatype": "float32"}),
+        ("jpeg", {"quality": 101}),
+        ("jpeg", {"quality": 7.5}),
+        ("gtiff", {"compress": "jpeg"}),
+        ("gtiff", {"nodata": "0"}),
+    ],
+)
+def test_encode_refuses_invalid_option_values(format, options):
+    """The value of an option must match its schema in /file_formats."""
+    with pytest.raises(ProcessParameterInvalid, match="invalid value"):
+        encode(_raster(), format, options)
+
+
+def test_encode_supported_options():
+    """The listed options are applied; the image always comes from the data."""
+    default = encode(_raster(), "png")
+    assert _profile(default.data)["driver"] == "PNG"
+    assert _profile(default.data)["width"] == 16
+
+    # `datatype` is accepted and, as before, changes nothing.
+    assert encode(_raster(), "png", {"datatype": "byte"}).data == default.data
+    assert encode(_raster(), "png", {"datatype": "BYTE"}).data == default.data
+    assert _profile(encode(_raster(), "png", {"zlevel": 1}).data)["width"] == 16
+
+    noise = ImageData(
+        numpy.random.default_rng(0).integers(0, 255, (3, 64, 64), dtype="uint8")
+    )
+    low = encode(noise, "jpeg", {"quality": 10})
+    high = encode(noise, "jpeg", {"quality": 95})
+    assert len(low.data) < len(high.data)
+
+    profile = _profile(encode(_raster(), "gtiff", {"compress": "DEFLATE"}).data)
+    assert profile["driver"] == "GTiff"
+    assert profile["compress"] == "deflate"
+    assert (profile["width"], profile["height"], profile["count"]) == (16, 16, 1)
+    assert _profile(encode(_raster(), "gtiff", {"nodata": 7}).data)["nodata"] == 7
+
+    # An option with a null value is not set.
+    unset = encode(_raster(), "gtiff", {"nodata": None, "compress": None})
+    assert unset.data == encode(_raster(), "gtiff").data
+
+
+def test_file_formats_list_the_accepted_options():
+    """`driver_options` are a subset of the parameters in /file_formats."""
+    for fmt in OUTPUT_FORMATS:
+        assert set(fmt.driver_options) <= set(fmt.parameters), fmt.name
+        assert not {"driver", "width", "height", "count", "dtype", "crs"} & set(
+            fmt.parameters
+        ), fmt.name
 
 
 def test_every_format_has_an_encoder():
