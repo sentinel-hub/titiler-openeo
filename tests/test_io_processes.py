@@ -167,12 +167,10 @@ def test_load_stac_single_item_reads_data(monkeypatch, local_cog, allow_any_url)
 
 
 @pytest.mark.vcr()
-def test_load_url_invalid(tmp_path, allow_any_url):
+def test_load_url_invalid():
     """Test loading from an invalid URL."""
-    not_a_cog = tmp_path / "not-a-cog.tif"
-    not_a_cog.write_bytes(b"not a cog")
     with pytest.raises(RasterioIOError):
-        load_url(str(not_a_cog))
+        load_url("https://example.com/not-a-cog.tif")
 
 
 def test_save_result_png(sample_image_data):

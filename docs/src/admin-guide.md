@@ -180,11 +180,11 @@ These settings apply to the collection list, the collection metadata and the col
 
 To prevent resource exhaustion:
 
-- `TITILER_OPENEO_PROCESSING_MAX_PIXELS`: Maximum allowed pixels for image processing. The pixels of the `tile_buffer` count.
+- `TITILER_OPENEO_PROCESSING_MAX_PIXELS`: Maximum allowed pixels for image processing. The pixels of the `tile_buffer` count. `load_stac` checks it before it reads, also when the size comes from the item's native resolution. `load_url` reads the whole raster at its native size, so it refuses a raster whose width times height is larger. Each read of a caller-supplied raster (the `load_url` URL, or an asset of the caller's STAC) is also checked against it, counting the raster bands the file holds.
 - `TITILER_OPENEO_PROCESSING_MAX_ITEMS`: Maximum number of items (STAC items from a API search) in a request
 - `TITILER_OPENEO_PROCESSING_MAX_TILE_BUFFER`: Maximum `tile_buffer` of `load_collection` and `load_stac`, in pixels (default: 64). The buffer is read on each side of the image. Increase it only if a process needs a larger overlap.
 
-The XYZ tile endpoint reads only the query parameters that a service declares, and it always loads the requested tile at the tile size of the service. See [Parameter Management](parameter-management.md#get-servicesxyzservice_idtileszxy-xyz-tile-service).
+The XYZ tile endpoint reads only the query parameters that a service declares. It loads `load_collection` and `load_stac` at the extent of the requested tile and the tile size of the service. `load_url` has no extent: each tile reads the whole raster, within `TITILER_OPENEO_PROCESSING_MAX_PIXELS`. See [Parameter Management](parameter-management.md#get-servicesxyzservice_idtileszxy-xyz-tile-service).
 
 The `options` of `save_result` are limited to the parameters that `GET /file_formats` lists for the format. The size, the bands and the data type of the output always come from the data.
 
@@ -247,13 +247,17 @@ All other error responses get `no-store`, whatever these settings are. Tiles who
 
 `load_url` and `load_stac` make the server open a location chosen by the caller. They accept only `http` and `https` URLs whose host resolves to public IP addresses alone. Local paths, `file://`, GDAL `/vsi...` paths, `s3://`, `gs://`, `az://` and hosts on loopback, private (RFC 1918), link-local (including `169.254.169.254`), shared (`100.64.0.0/10`), unique-local IPv6 or other non-public addresses are rejected with a `400 ProcessParameterInvalid`. For `load_stac` the same rule applies to the links the server follows in the caller's STAC (root, `search`, `next`, redirects) and to every asset href it reads. There is no setting to relax this.
 
+In the caller's STAC, the server sends none of the `headers` a link asks for, and follows a `POST` link only to the search endpoint it already sent its search to. It does not follow the root link of the caller's STAC API: the API's landing page is its root. It refuses an Item of STAC 0.9 or older when that Item is the URL passed or is reached through a link. A `titiler:sign` property in a caller's item is ignored: the caller's hrefs are signed only as `TITILER_OPENEO_ASSET_SIGNER` says.
+
 `load_collection` reads the catalogue configured by the operator and is not restricted.
 
-A caller-supplied raster (the `load_url` URL, or an asset of the caller's STAC) is opened as a GeoTIFF (COG) only: formats that reference other files, such as a VRT, would make GDAL open locations that are not checked. GDAL reads it over HTTP range requests the server sends itself, so every request and every redirect hop is checked too. The server must answer range requests. Metadata files the server fetches for a caller's item (Sentinel-1 annotation XML, Sentinel-2 product metadata) are checked the same way, request by request. Derived bands that read a second raster for its GCPs (the Sentinel-1 noise and calibration bands) are not offered for a caller's STAC.
+A caller-supplied raster (the `load_url` URL, or an asset of the caller's STAC) is opened as a GeoTIFF (COG) only: formats that reference other files, such as a VRT, would make GDAL open locations that are not checked. GDAL reads it over HTTP range requests the server sends itself, so every request and every redirect hop is checked too. The server must answer range requests. Metadata files the server fetches for a caller's item (Sentinel-1 annotation XML, Sentinel-2 product metadata) are checked the same way, request by request. Derived bands that read a second raster for its GCPs (the Sentinel-1 noise and calibration bands) are not offered for a caller's STAC. An asset that the deployment reads with a reader of its own (for example a Zarr reader) is refused with a `400 ProcessParameterInvalid`.
 
 Limits to keep in mind:
 
-- A host is resolved again when it is connected to, so a name whose DNS answer changes between the check and the connection (DNS rebinding) can still reach an internal address. Block egress to internal networks and to the cloud metadata endpoint at the network level as well.
+- For the requests the server sends itself (the caller's STAC, metadata files, and raster range requests), each connection goes to an address returned by the same DNS lookup that the check allowed, so a DNS answer that changes after the check (DNS rebinding) is not followed. These requests ignore `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `.netrc` and `REQUESTS_CA_BUNDLE`: a deployment that can reach the internet only through a proxy cannot read caller-supplied URLs. Block egress to internal networks and to the cloud metadata endpoint at the network level as well.
+- Each request for the caller's STAC waits up to `TITILER_OPENEO_PYSTAC_CALLER_TIMEOUT` seconds (default: 30) for a connection, and as long again for each read of the answer. A timed-out request may be retried (`TITILER_OPENEO_PYSTAC_RETRY`), so one request can take several times this long. A `Retry-After` header from the caller's server is not honoured: an answer that asks to wait is not retried.
+- For a caller-supplied raster, a refused request, or a server that does not answer range requests, fails with a `400 ProcessParameterInvalid`. An HTTP error status or a failed connection is a read error, retried like other read errors while pixels are read. These messages do not name the raster's URL.
 
 ## Troubleshooting
 

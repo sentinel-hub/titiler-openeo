@@ -35,6 +35,7 @@ from rasterio.vrt import WarpedVRT
 from rasterio.warp import transform_bounds, transform_geom
 from rio_tiler.constants import WEB_MERCATOR_TMS, WGS84_CRS
 from rio_tiler.errors import AssetAsBandError, InvalidAssetName, MissingAssets
+from rio_tiler.expression import parse_expression
 from rio_tiler.io import Reader
 from rio_tiler.io.base import BaseReader, MultiBaseReader
 from rio_tiler.io.stac import STAC_ALTERNATE_KEY, _extract_proj_info
@@ -52,8 +53,9 @@ from .bandsources import (
     derive_bands,
     resolve_band,
 )
+from .bandsources.readers import BandReader
 from .cancellation import cancellable_sleep, raise_if_cancelled
-from .errors import OutputLimitExceeded
+from .errors import OutputLimitExceeded, ProcessParameterInvalid
 from .scaleoffset import PLUGINS as SCALE_OFFSET_PLUGINS
 from .scaleoffset import ProductScaleOffset, ScaleOffsetPlugin, find_metadata_asset
 from .settings import ProcessingSettings
@@ -194,6 +196,73 @@ class OpenEOReader(Reader):
             if nodata is not None:
                 self.options = {**self.options, "nodata": nodata}
 
+    def _check_caller_read(
+        self,
+        indexes: Any,
+        expression: Optional[str],
+        width: Optional[int],
+        height: Optional[int],
+        buffer: Optional[float] = None,
+    ) -> None:
+        """Check a read of a caller's raster against the pixel limit, counting
+        its raster bands: the caller chose the file, and how many bands it has."""
+        if not self.caller_supplied:
+            return
+        dataset: Any = self.dataset  # open once `__attrs_post_init__` ran
+        if expression:
+            indexes = parse_expression(expression)
+        count = len(cast_to_sequence(indexes)) if indexes else dataset.count
+        if not (width and height):
+            width, height = dataset.width, dataset.height
+        _check_pixel_limit(width, height, 1, count, tile_buffer=buffer)
+
+    def part(
+        self,
+        bbox: BBox,
+        dst_crs: Optional[rasterio.crs.CRS] = None,
+        bounds_crs: rasterio.crs.CRS = WGS84_CRS,
+        indexes: Optional[Union[Sequence[int], int]] = None,
+        expression: Optional[str] = None,
+        max_size: Optional[int] = None,
+        height: Optional[int] = None,
+        width: Optional[int] = None,
+        buffer: Optional[float] = None,
+        **kwargs: Any,
+    ) -> ImageData:
+        """Read part of the dataset (`Reader.part`), within the pixel limit for
+        a caller's raster."""
+        self._check_caller_read(indexes, expression, width, height, buffer)
+        return super().part(
+            bbox,
+            dst_crs=dst_crs,
+            bounds_crs=bounds_crs,
+            indexes=indexes,
+            expression=expression,
+            max_size=max_size,
+            height=height,
+            width=width,
+            buffer=buffer,
+            **kwargs,
+        )
+
+    def read(
+        self,
+        indexes: Optional[Union[Sequence[int], int]] = None,
+        expression: Optional[str] = None,
+        **kwargs: Any,
+    ) -> ImageData:
+        """Read the dataset (`Reader.read`), within the pixel limit for a
+        caller's raster."""
+        self._check_caller_read(
+            indexes, expression, kwargs.get("width"), kwargs.get("height")
+        )
+        return super().read(indexes=indexes, expression=expression, **kwargs)
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        """Close the dataset, passing it the error: `open_caller_raster`
+        reports why a read failed."""
+        self._ctx_stack.__exit__(exc_type, exc_value, traceback)
+
 
 #: Extensions that are never the measurement raster itself (annotation XML,
 #: STAC-API tilejson, manifests, ...). Used only to skip pointless header
@@ -253,13 +322,19 @@ def _item_has_untrustworthy_proj(
         if asset is None:
             continue
 
+        unsigned = _resolve_asset_href(asset)
+        if not unsigned or unsigned.lower().endswith(_NON_RASTER_HREF_SUFFIXES):
+            continue
+
         # Deliberately the same helper the pixels are read through, not a raw
         # `get_absolute_href()`: this opens the asset for real, so it must see
         # the identical href variant `_get_asset_info` will resolve moments
         # later -- both the `alternate` choice and any credential on it
         # (docs/adr/0005-asset-href-signing.md S1.1).
-        href = _resolve_asset_href(asset, signer)
-        if not href or href.lower().endswith(_NON_RASTER_HREF_SUFFIXES):
+        try:
+            href = _resolve_asset_href(asset, signer)
+        except ProcessParameterInvalid:
+            # A caller's href the guard refuses: refused again if it is read.
             continue
 
         if (
@@ -431,8 +506,13 @@ class SimpleSTACReader(MultiBaseReader):
                 BAND_SOURCES,
                 sibling_candidates=sibling_candidates,
             )
-            # A sibling is opened by GDAL outside `open_caller_raster`.
-            if resolved is not None and not (caller_supplied and resolved.sibling_key):
+            # A `BandReader` opens its sibling for the GCPs with GDAL, outside
+            # `open_caller_raster`.
+            if resolved is not None and not (
+                caller_supplied
+                and resolved.sibling_key
+                and issubclass(resolved.reader, BandReader)
+            ):
                 self._derived_bands[name] = resolved
 
         self._inner_bands = resolve_asset_bands(asset_band_facts(self.input.assets))
@@ -595,9 +675,6 @@ class SimpleSTACReader(MultiBaseReader):
 
         asset_modified = "expression" in method_options
 
-        if is_caller_supplied(self.input):
-            reader_options["caller_supplied"] = True
-
         info = AssetInfo(
             url=_resolve_asset_href(asset_info, self.signer),
             name=asset_name,
@@ -674,6 +751,16 @@ class SimpleSTACReader(MultiBaseReader):
             info["reader_options"]["fallback_nodata"] = partial(
                 self._plugin_nodata, extras
             )
+
+        if is_caller_supplied(self.input):
+            # Only `OpenEOReader` opens through `open_caller_raster`; another
+            # reader would open the caller's href itself.
+            if not issubclass(self._get_reader(info), OpenEOReader):
+                raise ProcessParameterInvalid(
+                    f"Asset '{asset_name}' cannot be read from a caller-supplied "
+                    "source: only GeoTIFF (COG) assets can."
+                )
+            info["reader_options"]["caller_supplied"] = True
 
         return info
 
@@ -1292,7 +1379,7 @@ def _get_cube_resolutions(
 
 
 def _estimate_output_dimensions(
-    items: List[pystac.Item],
+    items: Sequence[Union[pystac.Item, Dict[str, Any]]],
     spatial_extent: Optional[BoundingBox],
     bands: Optional[list[str]],
     width: Optional[int] = None,
@@ -1307,7 +1394,7 @@ def _estimate_output_dimensions(
     Estimate output dimensions based on items and spatial extent.
 
     Args:
-        items: List of STAC items
+        items: STAC items, as ``pystac.Item``s or plain dicts
         spatial_extent: Bounding box for the output
         bands: List of band names to include
         width: Optional user-specified width

@@ -11,10 +11,24 @@ Catalogues the operator configured (`load_collection`) are trusted and never
 go through this module.
 """
 
+import contextlib
 import io
 import ipaddress
+import re
 import socket
-from typing import IO, Any, List, Optional, Union
+from contextvars import ContextVar
+from typing import (
+    IO,
+    Any,
+    Callable,
+    ContextManager,
+    Iterator,
+    List,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+)
 from urllib.parse import urlsplit
 
 import rasterio
@@ -23,9 +37,13 @@ from rasterio.errors import RasterioIOError
 from rasterio.io import DatasetReader
 from requests import PreparedRequest, Response
 from requests.adapters import HTTPAdapter
+from urllib3.connection import HTTPConnection, HTTPSConnection
+from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
+from urllib3.exceptions import ConnectTimeoutError
+from urllib3.util.retry import Retry
 
 from .errors import ProcessParameterInvalid
-from .signing import HrefSigner
+from .signing import ITEM_SIGNER_KEY, HrefSigner, stamp_signer_key
 
 __all__ = [
     "CALLER_DRIVER",
@@ -111,25 +129,44 @@ def _is_unambiguous(host: str) -> bool:
     return True
 
 
-def _is_allowed(url: Any) -> bool:
+def _host_and_port(url: Any) -> Optional[Tuple[str, Optional[int]]]:
+    """The host and port of ``url``, an http(s) URL with an unambiguous host."""
     if not isinstance(url, str) or any(
         c.isspace() or not c.isprintable() or c == "\\" for c in url
     ):
-        return False
+        return None
     try:
         parts = urlsplit(url)
         port = parts.port
     except ValueError:
-        return False
+        return None
     if parts.scheme not in ("http", "https") or not parts.hostname:
-        return False
+        return None
     if not _is_unambiguous(parts.hostname):
-        return False
+        return None
+    return parts.hostname, port
+
+
+def _public_addresses(host: str, port: Optional[int]) -> List[str]:
+    """What ``host`` resolves to, from one lookup; empty unless all are public."""
     try:
-        addresses = _addresses(parts.hostname, port)
-        return bool(addresses) and all(_is_public(a) for a in addresses)
+        addresses = _addresses(host, port)
+        if addresses and all(_is_public(a) for a in addresses):
+            return addresses
     except (OSError, UnicodeError, ValueError):
-        return False
+        pass
+    return []
+
+
+def _is_allowed(url: Any) -> bool:
+    target = _host_and_port(url)
+    return target is not None and bool(_public_addresses(*target))
+
+
+def _refusal(url: Any) -> ProcessParameterInvalid:
+    return ProcessParameterInvalid(
+        f"Cannot open {url!r}: only http and https URLs to public hosts are allowed."
+    )
 
 
 def check_url(url: Any) -> None:
@@ -140,19 +177,22 @@ def check_url(url: Any) -> None:
     reserved or unspecified, nor an IPv6 form of one of those IPv4 addresses).
     """
     if not _is_allowed(url):
-        raise ProcessParameterInvalid(
-            f"Cannot open {url!r}: only http and https URLs to public hosts "
-            "are allowed."
-        )
+        raise _refusal(url)
 
 
-def stamp_caller_supplied(item: Any) -> Any:
-    """Mark ``item``, a ``pystac.Item`` or a STAC dict, as caller-supplied."""
-    if isinstance(item, dict):
-        item.setdefault("properties", {})[ITEM_CALLER_SUPPLIED] = True
-    else:
-        item.properties[ITEM_CALLER_SUPPLIED] = True
-    return item
+def stamp_caller_supplied(item: Any, signer_key: Optional[str] = None) -> Any:
+    """Mark ``item``, a ``pystac.Item`` or a STAC dict, as caller-supplied, and
+    stamp it with the deployment's ``signer_key`` (`stamp_signer_key`).
+
+    The caller's own `ITEM_SIGNER_KEY` is removed first: it would pick which of
+    the deployment's credentials the reader signs the caller's hrefs with.
+    """
+    properties = (
+        item.setdefault("properties", {}) if isinstance(item, dict) else item.properties
+    )
+    properties.pop(ITEM_SIGNER_KEY, None)
+    properties[ITEM_CALLER_SUPPLIED] = True
+    return stamp_signer_key(item, signer_key)
 
 
 def is_caller_supplied(item: Any) -> bool:
@@ -180,35 +220,152 @@ def checked_signer(item: Any, signer: Optional[HrefSigner]) -> Optional[HrefSign
     return check_then_sign
 
 
-class CheckedAdapter(HTTPAdapter):
-    """Checks the URL of every request it sends, each redirect hop included."""
+#: The addresses `CheckedAdapter.send` vetted for the request it is sending.
+_VETTED: ContextVar[Sequence[str]] = ContextVar("urlguard_vetted", default=())
 
-    def send(self, request: PreparedRequest, *args: Any, **kwargs: Any) -> Response:
-        """Send ``request`` if `check_url` allows its URL."""
-        check_url(request.url)
-        return super().send(request, *args, **kwargs)
+
+class _Refused(Exception):
+    """A connection outside `CheckedAdapter.send`, so with no vetted address.
+
+    Not an `OSError`, so urllib3 neither wraps nor retries it.
+    """
+
+
+def _connect_vetted(
+    conn: HTTPConnection, connect: Callable[[], socket.socket]
+) -> socket.socket:
+    """Connect ``conn`` to the addresses `CheckedAdapter.send` vetted.
+
+    urllib3 connects to ``conn._dns_host`` and would resolve it a second time,
+    and a DNS answer that changed since the check (rebinding) could then reach
+    an internal address. It is swapped for a vetted address for the connect
+    only: the Host header, TLS SNI and certificate check keep the host name.
+    """
+    host = conn._dns_host
+    addresses = _VETTED.get()
+    if not addresses:
+        raise _Refused()
+    try:
+        ipaddress.ip_address(host)
+        addresses = [host]  # A literal is its own, only, address.
+    except ValueError:
+        pass
+    error: Optional[Exception] = None
+    try:
+        for address in addresses:
+            conn._dns_host = address
+            try:
+                return connect()
+            except ConnectTimeoutError as e:  # `NewConnectionError` too
+                error = e
+    finally:
+        conn._dns_host = host
+    raise error  # type: ignore[misc]
+
+
+class _VettedHTTPConnection(HTTPConnection):
+    def _new_conn(self) -> socket.socket:
+        return _connect_vetted(self, super()._new_conn)
+
+
+class _VettedHTTPSConnection(HTTPSConnection):
+    def _new_conn(self) -> socket.socket:
+        return _connect_vetted(self, super()._new_conn)
+
+
+class _VettedHTTPPool(HTTPConnectionPool):
+    ConnectionCls = _VettedHTTPConnection
+
+
+class _VettedHTTPSPool(HTTPSConnectionPool):
+    ConnectionCls = _VettedHTTPSConnection
+
+
+class CheckedAdapter(HTTPAdapter):
+    """Sends a request only to a public http(s) URL, each redirect hop included.
+
+    The host of each request is resolved once, and a new connection is made
+    only to the addresses that lookup returned, after `check_url`'s checks.
+    No proxy is used: a proxy would resolve the host itself.
+    """
+
+    def init_poolmanager(self, *args: Any, **kwargs: Any) -> None:
+        """Make the pools open connections with `_connect_vetted`."""
+        super().init_poolmanager(*args, **kwargs)
+        self.poolmanager.pool_classes_by_scheme = {
+            "http": _VettedHTTPPool,
+            "https": _VettedHTTPSPool,
+        }
+
+    def send(  # type: ignore[override]
+        self,
+        request: PreparedRequest,
+        stream: bool = False,
+        timeout: Any = None,
+        verify: Any = True,
+        cert: Any = None,
+        proxies: Any = None,
+    ) -> Response:
+        """Send ``request``, without a proxy, if `check_url` allows its URL."""
+        target = _host_and_port(request.url)
+        addresses = _public_addresses(*target) if target else []
+        if not addresses:
+            raise _refusal(request.url)
+        token = _VETTED.set(addresses)
+        try:
+            return super().send(request, stream, timeout, verify, cert, proxies={})
+        except _Refused:
+            raise _refusal(request.url) from None
+        finally:
+            _VETTED.reset(token)
+
+
+#: Errors that mean a request went, or redirected, to a location that is not a
+#: public http(s) URL. requests raises a `ValueError` (`InvalidSchema`, for a
+#: scheme it has no adapter for, `InvalidURL`, or a bare one) for a redirect
+#: to a location that is not a valid http(s) URL.
+_REFUSALS = (ProcessParameterInvalid, ValueError)
+
+
+class _NoRanges(Exception):
+    """The server does not answer HTTP range requests properly."""
+
+
+_CONTENT_RANGE = re.compile(r"bytes (\d+)-(\d+)/(\d+)")
 
 
 class _RangeReader(io.RawIOBase):
-    """``url`` as a seekable file, read with HTTP range requests."""
+    """``url`` as a seekable file, read with HTTP range requests.
 
-    def __init__(self, session: requests.Session, url: str) -> None:
-        self._session, self._url, self._pos = session, url, 0
-        with self._get(0, 0) as response:
-            self.size = int(response.headers["Content-Range"].rpartition("/")[2])
+    GDAL reads through `readinto`, where an exception can abort the process,
+    so it records the error in ``errors`` and returns no bytes instead: GDAL
+    then fails the read, and `open_caller_raster` reports the recorded error.
+    """
 
-    def _get(self, start: int, end: int) -> Response:
+    def __init__(
+        self, session: requests.Session, url: str, errors: List[Exception]
+    ) -> None:
+        self._session, self._url, self._errors, self._pos = session, url, errors, 0
+        response, self.size = self._get(0, 0)
+        response.close()
+
+    def _get(self, start: int, end: int) -> Tuple[Response, int]:
+        """The response to a request for bytes ``start``-``end``, and the size."""
         response = self._session.get(
             self._url,
-            headers={"Range": f"bytes={start}-{end}"},
+            headers={"Range": f"bytes={start}-{end}", "Accept-Encoding": "identity"},
             stream=True,
             timeout=60,
         )
-        response.raise_for_status()
-        if response.status_code != 206:
+        try:
+            response.raise_for_status()
+            match = _CONTENT_RANGE.fullmatch(response.headers.get("Content-Range", ""))
+            if response.status_code != 206 or not match or int(match[1]) != start:
+                raise _NoRanges()
+        except Exception:
             response.close()
-            raise OSError(f"{self._url!r} does not answer range requests")
-        return response
+            raise
+        return response, int(match[3])
 
     def readable(self) -> bool:
         return True
@@ -227,8 +384,13 @@ class _RangeReader(io.RawIOBase):
         end = min(self._pos + len(buffer), self.size)
         if end <= self._pos:
             return 0
-        with self._get(self._pos, end - 1) as response:
-            data = response.raw.read(end - self._pos, decode_content=True)
+        try:
+            response, _ = self._get(self._pos, end - 1)
+            with response:
+                data = response.raw.read(end - self._pos, decode_content=False)
+        except Exception as e:
+            self._errors.append(e)
+            return 0
         buffer[: len(data)] = data
         self._pos += len(data)
         return len(data)
@@ -236,28 +398,92 @@ class _RangeReader(io.RawIOBase):
 
 def _checked_session() -> requests.Session:
     session = requests.Session()
+    # No proxy, `.netrc` credential or CA bundle from the environment.
+    session.trust_env = False
+    # Retries a failed connection or a dropped answer; not a TLS error or a
+    # status, and never waits as long as a Retry-After header asks.
+    retry = Retry(
+        total=2, other=0, backoff_factor=0.5, respect_retry_after_header=False
+    )
+    adapter = CheckedAdapter(max_retries=retry)
     for prefix in ("http://", "https://"):
-        session.mount(prefix, CheckedAdapter())
+        session.mount(prefix, adapter)
     return session
 
 
 class CheckedFetcher:
     """An ``AssetFetcher`` (`sar.fetcher`) for caller-supplied hrefs: an HTTP
-    GET whose every request, each redirect hop included, passes `check_url`."""
+    GET whose every request, each redirect hop included, passes `check_url`.
+
+    Its errors do not name ``href``: it may carry a signer's credential.
+    """
 
     def fetch(self, href: str) -> bytes:
         """Return the bytes at ``href``."""
-        response = _checked_session().get(href, timeout=60)
-        response.raise_for_status()
-        return response.content
+        try:
+            response = _checked_session().get(href, timeout=60)
+            response.raise_for_status()
+            return response.content
+        except _REFUSALS:
+            raise ProcessParameterInvalid(
+                "Cannot fetch a caller-supplied file: it is, or redirects to, a "
+                "location that is not a public http(s) URL."
+            ) from None
+        except requests.RequestException as e:
+            raise OSError(
+                f"Cannot fetch a caller-supplied file: {_failure(e)}."
+            ) from None
 
 
-def open_caller_raster(href: str) -> DatasetReader:
+def _failure(error: Exception) -> str:
+    """What went wrong in a request, without its URL."""
+    response = getattr(error, "response", None)
+    if isinstance(error, requests.HTTPError) and response is not None:
+        return f"HTTP {response.status_code}"
+    return "the request failed"
+
+
+def _recorded_error(errors: List[Exception]) -> Exception:
+    """The error to report for ``errors``, recorded while reading a raster."""
+    if any(isinstance(e, _REFUSALS) for e in errors):
+        return ProcessParameterInvalid(
+            "Cannot read a caller-supplied raster: reading it needs a request to "
+            "a location that is not a public http(s) URL."
+        )
+    if any(isinstance(e, _NoRanges) for e in errors):
+        return ProcessParameterInvalid(
+            "Cannot read a caller-supplied raster: its server does not answer "
+            "HTTP range requests."
+        )
+    return RasterioIOError(
+        f"Cannot read a caller-supplied raster: {_failure(errors[0])}."
+    )
+
+
+@contextlib.contextmanager
+def _reporting(dataset: DatasetReader, errors: List[Exception]) -> Iterator[Any]:
+    """``dataset``, raising the recorded error when a read of it fails."""
+    with dataset:
+        try:
+            yield dataset
+        except RasterioIOError:
+            if errors:
+                raise _recorded_error(errors) from None
+            raise
+
+
+def open_caller_raster(href: str) -> ContextManager[DatasetReader]:
     """Open ``href``, a caller-supplied raster, as a GeoTIFF (`CALLER_DRIVER`).
 
     GDAL's own HTTP client follows redirects without `check_url` seeing them,
     so GDAL reads through an opener instead: it serves ``href`` alone (no
     sidecar files) over requests that `CheckedAdapter` checks, hop by hop.
+
+    Returns a context manager for the dataset. An open, or a read inside it,
+    that fails on a refused request or on a server without range requests
+    raises `ProcessParameterInvalid`; on an HTTP or connection error,
+    `RasterioIOError`. No message names ``href``: it may carry a signer's
+    credential.
     """
     if urlsplit(href).scheme not in ("http", "https"):
         # Only a test that lets `check_url` allow any location gets here.
@@ -268,34 +494,31 @@ def open_caller_raster(href: str) -> DatasetReader:
         return rasterio.open(href, driver=CALLER_DRIVER)
 
     session = _checked_session()
-
-    opened, refused = [], []
+    opened: List[str] = []
+    errors: List[Exception] = []
 
     def opener(path: str, mode: str = "rb") -> IO[bytes]:
         if path != href:
             raise FileNotFoundError(path)
         try:
-            file = io.BufferedReader(_RangeReader(session, href), 1 << 18)
-        except ProcessParameterInvalid:
-            refused.append(path)
+            file = io.BufferedReader(_RangeReader(session, href, errors), 1 << 18)
+        except Exception as e:
+            errors.append(e)
             raise
         opened.append(path)
         return file
 
     try:
-        return rasterio.open(href, driver=CALLER_DRIVER, opener=opener)
+        dataset = rasterio.open(href, driver=CALLER_DRIVER, opener=opener)
     except RasterioIOError:
-        # GDAL reports a refused request, or a file it could read but not as a
-        # GeoTIFF, as an unreadable file. Neither message names ``href``: it
-        # may carry a signer's credential.
-        if refused:
-            raise ProcessParameterInvalid(
-                "Cannot open a caller-supplied raster: reading it needs a "
-                "request to a location that is not a public http(s) URL."
-            ) from None
+        # GDAL reports a failed request, or a file it could read but not as a
+        # GeoTIFF, as an unreadable file whose message names ``href``.
+        if errors:
+            raise _recorded_error(errors) from None
         if opened:
             raise ProcessParameterInvalid(
                 f"Cannot open a caller-supplied raster: only {CALLER_DRIVER} "
                 "(COG) rasters can be read."
             ) from None
-        raise
+        raise RasterioIOError("Cannot open a caller-supplied raster.") from None
+    return _reporting(dataset, errors)

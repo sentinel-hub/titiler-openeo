@@ -107,10 +107,10 @@ class EndpointsFactory(BaseFactory):
     default_services_file: Optional[str] = None
     cache_tiles_private: str = ApiSettings.model_fields["cache_tiles_private"].default
     cache_tile_errors: str = ApiSettings.model_fields["cache_tile_errors"].default
-    load_nodes_ids: List[str] = field(factory=lambda: ["load_collection"])
+    load_nodes_ids: List[str] = field(factory=lambda: ["load_collection", "load_stac"])
 
     def get_load_nodes(self, process_graph: Dict[str, Any]) -> List[Dict[str, Any]]:
-        """Find all `load_collection` processes"""
+        """Find the processes a tile loads at its own extent and size."""
         return [
             node
             for _, node in process_graph.items()
@@ -370,12 +370,10 @@ class EndpointsFactory(BaseFactory):
 
         load_nodes = self.get_load_nodes(process["process_graph"])
 
-        # Check that nodes have spatial-extent
-        assert all(
-            node["arguments"].get("spatial_extent") for node in load_nodes
-        ), "Invalid `load` process, Missing spatial_extent"
-        # Force size to tile size
+        # Force extent and size to the tile's, as service creation does, also
+        # for a service stored before `load_stac` was a load node.
         for node in load_nodes:
+            node["arguments"]["spatial_extent"] = {"from_parameter": "bounding_box"}
             node["arguments"]["width"] = tilesize
             node["arguments"]["height"] = tilesize
 

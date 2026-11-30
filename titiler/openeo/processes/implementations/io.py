@@ -10,9 +10,9 @@ from rio_tiler.constants import WGS84_CRS
 from rio_tiler.io import COGReader
 from rio_tiler.tasks import create_tasks
 
-from ...reader import _reader
+from ...reader import _check_pixel_limit, _reader
 from ...settings import SigningSettings
-from ...signing import get_signer, stamp_signer_key
+from ...signing import get_signer
 from ...urlguard import check_url, open_caller_raster, stamp_caller_supplied
 from .data_model import RasterStack
 from .formats import SaveResultData, encode
@@ -37,6 +37,8 @@ def load_url(
         ProcessParameterInvalid: If the URL is not an http(s) URL to a public
             host (`urlguard.check_url`), redirects to one that is not, or is
             not a GeoTIFF (`urlguard.open_caller_raster`)
+        OutputLimitExceeded: If the COG's width times height is above the
+            pixel limit
     """
     check_url(url)
 
@@ -56,6 +58,9 @@ def load_url(
     with open_caller_raster(href) as dataset, COGReader(href, dataset=dataset) as cog:
         cog_width = cog.dataset.width
         cog_height = cog.dataset.height
+        # Read whole, at its native size. Its bands count when it is read
+        # (`OpenEOReader`).
+        _check_pixel_limit(cog_width, cog_height, 1, 1)
         cog_crs = cog.dataset.crs
         cog_bounds = tuple(float(x) for x in cog.bounds)
         geographic_bounds = [float(x) for x in cog.get_geographic_bounds(WGS84_CRS)]
@@ -95,7 +100,7 @@ def load_url(
 
     # Stamped so the read path resolves the same credential as the open above,
     # and checks the href again when it opens it.
-    item_dict = stamp_caller_supplied(stamp_signer_key(item.to_dict(), signer_key))
+    item_dict = stamp_caller_supplied(item.to_dict(), signer_key)
 
     # Create the tasks, read on the native grid of the COG
     # threads=0: a lazy task, read when the stack is read (in the context of

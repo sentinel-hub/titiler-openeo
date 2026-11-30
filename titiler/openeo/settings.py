@@ -373,6 +373,10 @@ class PySTACSettings(BaseSettings):
     # A backoff factor to apply between attempts after the second try
     retry_factor: Annotated[float, Field(ge=0.0)] = 0.0
 
+    # Seconds to wait for a catalogue a caller chose (`load_stac`) to accept a
+    # connection, and again for each read of its answer.
+    caller_timeout: Annotated[float, Field(gt=0.0)] = 30.0
+
     model_config = SettingsConfigDict(
         env_prefix="TITILER_OPENEO_PYSTAC_",
         env_file=".env",
