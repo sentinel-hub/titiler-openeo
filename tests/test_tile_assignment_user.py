@@ -116,7 +116,7 @@ def test_tile_assignment_direct_user_id():
         stage="claim",
         store=store,
         service_id="test_service",
-        user_id="direct123",
+        named_parameters={"_openeo_user": User(user_id="direct123")},
     )
 
     # Verify the store received the user_id
@@ -165,7 +165,7 @@ def test_tile_assignment_update():
         stage="update",
         store=store,
         service_id="test_service",
-        user_id="direct123",
+        named_parameters={"_openeo_user": User(user_id="direct123")},
         data=json_data,
     )
 

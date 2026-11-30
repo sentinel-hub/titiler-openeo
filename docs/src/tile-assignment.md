@@ -100,15 +100,15 @@ The tile assignment process is defined with the following JSON schema:
       "required": true
     },
     "user_id": {
-      "description": "User identifier for tile assignment",
+      "description": "Ignored. Kept so existing graphs keep working",
       "type": "string",
-      "required": true
+      "required": false
     },
   }
 }
 ```
 
-Because `user_id` is defined with `"type": "string"`, when using `from_parameter: "_openeo_user"`, it will automatically extract just the user ID from the User object.
+The process always acts for the authenticated user of the request (the `user_id` of the `_openeo_user` parameter the server injects). A `user_id` argument is ignored, so a graph cannot claim, release, submit or update a tile for someone else. A request without an authenticated user is refused with `AuthenticationRequired` (401).
 
 ## Access Control
 
@@ -129,8 +129,7 @@ Here's an example of using the tile assignment process in a service:
         "zoom": 12,
         "x_range": [1000, 1010],
         "y_range": [2000, 2010],
-        "stage": "claim",
-        "user_id": "user123"
+        "stage": "claim"
       }
     }
   }

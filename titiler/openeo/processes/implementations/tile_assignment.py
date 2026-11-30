@@ -4,6 +4,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from rio_tiler.models import ImageData
 
+from ...errors import AuthenticationRequired
 from ...services.base import TileAssignmentStore, TileNotAssignedError
 from .core import process
 
@@ -18,10 +19,11 @@ def tile_assignment(
     stage: str,
     store: TileAssignmentStore,
     service_id: str,
-    user_id: str,
+    user_id: Optional[str] = None,
     data: Optional[
         Dict[str, Any]
     ] = None,  # Optional data for updating tile information
+    named_parameters: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Assign XYZ tiles to users.
 
@@ -32,18 +34,25 @@ def tile_assignment(
         stage: Stage of assignment (claim/release/submit/force-release)
         store: Tile assignment store instance
         service_id: Current service ID
-        user_id: Current user ID
+        user_id: Ignored. The assignment always belongs to the authenticated caller
+        named_parameters: Injected by the executor; carries the authenticated user
         data: Additional information to store with the tile (for update stage)
 
     Returns:
         Dict containing x, y, z coordinates and stage
 
     Raises:
+        AuthenticationRequired: When the request has no authenticated user
         ValueError: When stage is invalid
         NoTileAvailableError: When no tiles are available for claiming
         TileNotAssignedError: When trying to release/submit a non-assigned tile
         TileAlreadyLockedError: When trying to release a submitted tile
     """
+    caller = (named_parameters or {}).get("_openeo_user")
+    user_id = getattr(caller, "user_id", None)
+    if not user_id:
+        raise AuthenticationRequired()
+
     if stage == "claim":
         return store.claim_tile(service_id, user_id, zoom, x_range, y_range)
     elif stage in ["release", "submit", "force-release", "update"]:
