@@ -33,6 +33,8 @@ from pystac import Collection, Item
 from pystac.extensions import datacube as dc
 from pystac.extensions import eo
 from pystac.extensions import item_assets as ia
+from pystac.serialization.identify import STACVersionID, identify_stac_object_type
+from pystac.utils import make_absolute_href
 from pystac_client import Client
 from pystac_client.exceptions import APIError
 from pystac_client.stac_api_io import StacApiIO
@@ -51,6 +53,7 @@ from .cancellation import raise_if_cancelled
 from .errors import (
     ItemsLimitExceeded,
     NoDataAvailable,
+    OpenEOException,
     OutputLimitExceeded,
     ProcessParameterInvalid,
     ResourceNotFound,
@@ -73,6 +76,7 @@ from .reader import (
 )
 from .settings import CacheSettings, ProcessingSettings, PySTACSettings
 from .signing import stamp_signer_key
+from .urlguard import CheckedAdapter, check_url, stamp_caller_supplied
 
 pystac_settings = PySTACSettings()
 cache_config = CacheSettings()
@@ -440,19 +444,61 @@ def _mask_outside_polygons(img: ImageData, polygons: List[Dict[str, Any]]) -> Im
     return img
 
 
+class CallerStacApiIO(StacApiIO):
+    """`StacApiIO` for a catalogue the caller chose (`load_stac`).
+
+    Every href it reads -- the catalogue itself, the links the catalogue
+    returns (``search``, ``next``) and every redirect -- must pass
+    `check_url`. The parent would read an href that is not a URL as a local
+    file.
+    """
+
+    def __init__(self, max_retries: Union[int, Retry, None] = None) -> None:
+        """Build the IO, sending every request through `CheckedAdapter`."""
+        super().__init__(max_retries=max_retries)
+        for prefix in ("http://", "https://"):
+            self.session.mount(prefix, CheckedAdapter(max_retries=max_retries or 0))
+
+    def read_text(self, source: Any, *args: Any, **kwargs: Any) -> str:
+        """Read ``source`` if `check_url` allows it."""
+        if isinstance(source, pystac.Link):
+            check_url(source.get_href(transform_href=False))
+        else:
+            check_url(str(source))
+        return super().read_text(source, *args, **kwargs)
+
+    def request(self, *args: Any, **kwargs: Any) -> str:
+        """Send a request, letting a refused redirect through as a 400."""
+        try:
+            return super().request(*args, **kwargs)
+        except APIError as e:
+            # The parent turns every error into `APIError`, which the API
+            # answers with a 500.
+            if isinstance(e.__context__, OpenEOException):
+                raise e.__context__ from None
+            raise
+
+
 @define
 class stacApiBackend:
     """PySTAC-Client Backend."""
 
     url: str = field()
     exclude_collections: list = field(factory=list)
+
+    #: True for a catalogue the caller chose (`load_stac`) rather than the
+    #: operator: every request goes through `CallerStacApiIO` and every item
+    #: is marked so the reader checks its hrefs.
+    caller_supplied: bool = field(default=False)
+
     _client_cache: Client = field(default=None, init=False)
 
     @property
     def client(self) -> Client:
         """Return a PySTAC-Client."""
         if not self._client_cache:
-            stac_api_io = StacApiIO(
+            io_cls = CallerStacApiIO if self.caller_supplied else StacApiIO
+            stac_api_io = io_cls(
                 max_retries=Retry(
                     total=pystac_settings.retry,
                     backoff_factor=pystac_settings.retry_factor,
@@ -987,10 +1033,13 @@ class LoadCollection:
         # is why the deployment's signing decision is applied here and nowhere
         # below: from this point on an item carries what the read path needs
         # (docs/adr/0005-asset-href-signing.md S2.2).
-        return [
+        items = [
             stamp_signer_key(item, self.signer_key)
             for item in self.stac_api.get_items(**query_params)
         ]
+        if self.stac_api.caller_supplied:
+            items = [stamp_caller_supplied(item) for item in items]
+        return items
 
     def _handle_comparison_operator(
         self,
@@ -1565,10 +1614,25 @@ class LoadStac:
             The loaded STAC object
 
         Raises:
-            ValueError: If the STAC object cannot be loaded
+            ProcessParameterInvalid: If ``url`` fails `check_url`
+            STACLoadError: If the STAC object cannot be loaded
         """
+        check_url(url)
         try:
-            return pystac.read_file(url)
+            d = CallerStacApiIO().read_json(url)
+            # pystac merges a pre-1.0 Item's collection into it, reading the
+            # collection link through `pystac.StacIO.default()`, unchecked.
+            version = d.get("stac_version")
+            if identify_stac_object_type(d) == pystac.STACObjectType.ITEM and (
+                version is None or not STACVersionID(version) > "0.9.0"
+            ):
+                raise ProcessParameterInvalid(
+                    f"STAC Item version {version!r} is not supported; "
+                    "load_stac reads STAC 1.0 and later."
+                )
+            return pystac.read_dict(d, href=url)
+        except OpenEOException:
+            raise
         except Exception as e:
             raise STACLoadError(url=url, error=str(e)) from e
 
@@ -1601,7 +1665,18 @@ class LoadStac:
             A RasterStack containing the loaded data
         """
         collection_id = stac_obj.id
-        stac_api = stacApiBackend(url=stac_obj.get_root_link().href)
+        # The root link comes from the caller's document, so it is checked
+        # like the URL the caller passed. Not `Link.href`: that resolves the
+        # root through `pystac.StacIO.default()`, unchecked.
+        root_link = stac_obj.get_root_link()
+        root_href = root_link.get_href(transform_href=False) if root_link else None
+        if not root_href:
+            raise ProcessParameterInvalid(
+                f"STAC object {collection_id!r} has no root link."
+            )
+        root_url = make_absolute_href(root_href, stac_obj.get_self_href())
+        check_url(root_url)
+        stac_api = stacApiBackend(url=root_url, caller_supplied=True)
         # The delegate inherits this instance's signer and reader class: handing
         # off to a LoadCollection for a user-supplied catalogue must not
         # silently drop the credential path or the backend's reader.
@@ -1823,7 +1898,15 @@ class LoadStac:
         # never passes through `LoadCollection._get_items`, which is where every
         # other read gets its stamp.
         elif isinstance(stac_obj, pystac.Item):
-            items = [stamp_signer_key(stac_obj.to_dict(), self.signer_key)]
+            items = [
+                stamp_caller_supplied(
+                    # `transform_hrefs=False`: transforming resolves the root
+                    # link through `pystac.StacIO.default()`, unchecked.
+                    stamp_signer_key(
+                        stac_obj.to_dict(transform_hrefs=False), self.signer_key
+                    )
+                )
+            ]
         else:
             raise UnsupportedSTACObject(str(type(stac_obj)))
 

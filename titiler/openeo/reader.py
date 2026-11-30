@@ -58,6 +58,12 @@ from .scaleoffset import PLUGINS as SCALE_OFFSET_PLUGINS
 from .scaleoffset import ProductScaleOffset, ScaleOffsetPlugin, find_metadata_asset
 from .settings import ProcessingSettings
 from .signing import HrefSigner, signer_for_item
+from .urlguard import (
+    CheckedFetcher,
+    checked_signer,
+    is_caller_supplied,
+    open_caller_raster,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -134,10 +140,17 @@ class OpenEOReader(Reader):
         default=None, kw_only=True
     )
 
+    #: Open ``input`` with `urlguard.open_caller_raster`.
+    caller_supplied: bool = attr.ib(default=False, kw_only=True)
+
     def __attrs_post_init__(self):
         """Open the dataset, warping from real GCPs when the dataset has them."""
         if not self.dataset:
-            self.dataset = self._ctx_stack.enter_context(rasterio.open(self.input))
+            self.dataset = self._ctx_stack.enter_context(
+                open_caller_raster(self.input)
+                if self.caller_supplied
+                else rasterio.open(self.input)
+            )
 
         if self.dataset.gcps[0]:
             vrt_options: Dict[str, Any] = {
@@ -202,7 +215,7 @@ def _item_looks_like_sar(item: pystac.Item) -> bool:
     return "sar:instrument_mode" in (item.properties or {})
 
 
-def _is_asset_gcp_referenced(href: str) -> bool:
+def _is_asset_gcp_referenced(href: str, caller_supplied: bool = False) -> bool:
     """Open ``href`` header-only and report whether it is GCP-referenced with no CRS.
 
     A dataset in this state (Sentinel-1 GRD's SAR geometry is the known case) has no
@@ -212,7 +225,8 @@ def _is_asset_gcp_referenced(href: str) -> bool:
     `sar/geocode.get_gcps` already rely on elsewhere in this codebase.
     """
     try:
-        with rasterio.open(href) as dataset:
+        open_raster = open_caller_raster if caller_supplied else rasterio.open
+        with open_raster(href) as dataset:
             return dataset.crs is None and bool(dataset.gcps[0])
     except Exception:
         logger.debug(
@@ -248,7 +262,11 @@ def _item_has_untrustworthy_proj(
         if not href or href.lower().endswith(_NON_RASTER_HREF_SUFFIXES):
             continue
 
-        if _is_asset_gcp_referenced(href):
+        if (
+            _is_asset_gcp_referenced(href, caller_supplied=True)
+            if is_caller_supplied(item)
+            else _is_asset_gcp_referenced(href)
+        ):
             return True
 
     return False
@@ -380,8 +398,12 @@ class SimpleSTACReader(MultiBaseReader):
         """Set reader spatial infos and list of valid assets."""
         # Before anything that resolves an href: `_item_has_untrustworthy_proj`
         # below opens an asset for real, and must see the same credential the
-        # pixels will be read with (ADR 0005 S1.1).
-        self.signer = signer_for_item(self.input)
+        # pixels will be read with (ADR 0005 S1.1). A caller-supplied item's
+        # hrefs are checked here too (`urlguard`).
+        self.signer = checked_signer(self.input, signer_for_item(self.input))
+        caller_supplied = is_caller_supplied(self.input)
+        if caller_supplied and self.band_source_fetcher is None:
+            self.band_source_fetcher = CheckedFetcher()
 
         self.assets = self.input.get_assets().keys()
         if not self.assets:
@@ -409,7 +431,8 @@ class SimpleSTACReader(MultiBaseReader):
                 BAND_SOURCES,
                 sibling_candidates=sibling_candidates,
             )
-            if resolved is not None:
+            # A sibling is opened by GDAL outside `open_caller_raster`.
+            if resolved is not None and not (caller_supplied and resolved.sibling_key):
                 self._derived_bands[name] = resolved
 
         self._inner_bands = resolve_asset_bands(asset_band_facts(self.input.assets))
@@ -571,6 +594,9 @@ class SimpleSTACReader(MultiBaseReader):
         reader_options, method_options = self._get_options(asset, asset_info)
 
         asset_modified = "expression" in method_options
+
+        if is_caller_supplied(self.input):
+            reader_options["caller_supplied"] = True
 
         info = AssetInfo(
             url=_resolve_asset_href(asset_info, self.signer),

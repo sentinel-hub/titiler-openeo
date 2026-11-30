@@ -1,7 +1,7 @@
 {
   "id": "load_url",
   "summary": "Load data from a URL",
-  "description": "Loads a file from a URL (supported protocols: HTTP and HTTPS).",
+  "description": "Loads a file from a URL (supported protocols: HTTP and HTTPS). The host must resolve only to public IP addresses: local paths, other URL schemes and hosts on loopback, private, link-local or other non-public networks are rejected with `ProcessParameterInvalid`, and so are redirects to them. Only GeoTIFF (COG) files served with HTTP range request support can be read.",
   "categories": [
     "cubes",
     "import"

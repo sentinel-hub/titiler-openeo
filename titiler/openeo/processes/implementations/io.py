@@ -13,6 +13,7 @@ from rio_tiler.tasks import create_tasks
 from ...reader import _reader
 from ...settings import SigningSettings
 from ...signing import get_signer, stamp_signer_key
+from ...urlguard import check_url, open_caller_raster, stamp_caller_supplied
 from .data_model import RasterStack
 from .formats import SaveResultData, encode
 
@@ -33,8 +34,12 @@ def load_url(
         RasterStack: A data cube containing the loaded data
 
     Raises:
-        ValueError: If the URL is invalid
+        ProcessParameterInvalid: If the URL is not an http(s) URL to a public
+            host (`urlguard.check_url`), redirects to one that is not, or is
+            not a GeoTIFF (`urlguard.open_caller_raster`)
     """
+    check_url(url)
+
     # Unlike every other read path, this one has no catalogue behind it:
     # `load_url` is a plain process implementation running inside an
     # already-evaluating graph, so there is no ingest step to stamp its item and
@@ -47,7 +52,8 @@ def load_url(
     # Get metadata from COG to build the item and set dimensions and CRS. This
     # open is outside any reader, so it signs the href itself.
     signer = get_signer(signer_key)
-    with COGReader(signer(url) if signer else url) as cog:
+    href = signer(url) if signer else url
+    with open_caller_raster(href) as dataset, COGReader(href, dataset=dataset) as cog:
         cog_width = cog.dataset.width
         cog_height = cog.dataset.height
         cog_crs = cog.dataset.crs
@@ -87,8 +93,9 @@ def load_url(
     else:
         proj.wkt2 = cog_crs.to_wkt()
 
-    # Stamped so the read path resolves the same credential as the open above.
-    item_dict = stamp_signer_key(item.to_dict(), signer_key)
+    # Stamped so the read path resolves the same credential as the open above,
+    # and checks the href again when it opens it.
+    item_dict = stamp_caller_supplied(stamp_signer_key(item.to_dict(), signer_key))
 
     # Create the tasks, read on the native grid of the COG
     # threads=0: a lazy task, read when the stack is read (in the context of

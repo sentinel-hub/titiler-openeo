@@ -243,6 +243,18 @@ TITILER_OPENEO_API_CACHE_DEFAULT="no-store"
 
 All other error responses get `no-store`, whatever these settings are. Tiles whose process graph reads the caller (`_openeo_user`, `_openeo_tile_store`) always get `no-store`.
 
+### Caller-supplied URLs (`load_url`, `load_stac`)
+
+`load_url` and `load_stac` make the server open a location chosen by the caller. They accept only `http` and `https` URLs whose host resolves to public IP addresses alone. Local paths, `file://`, GDAL `/vsi...` paths, `s3://`, `gs://`, `az://` and hosts on loopback, private (RFC 1918), link-local (including `169.254.169.254`), shared (`100.64.0.0/10`), unique-local IPv6 or other non-public addresses are rejected with a `400 ProcessParameterInvalid`. For `load_stac` the same rule applies to the links the server follows in the caller's STAC (root, `search`, `next`, redirects) and to every asset href it reads. There is no setting to relax this.
+
+`load_collection` reads the catalogue configured by the operator and is not restricted.
+
+A caller-supplied raster (the `load_url` URL, or an asset of the caller's STAC) is opened as a GeoTIFF (COG) only: formats that reference other files, such as a VRT, would make GDAL open locations that are not checked. GDAL reads it over HTTP range requests the server sends itself, so every request and every redirect hop is checked too. The server must answer range requests. Metadata files the server fetches for a caller's item (Sentinel-1 annotation XML, Sentinel-2 product metadata) are checked the same way, request by request. Derived bands that read a second raster for its GCPs (the Sentinel-1 noise and calibration bands) are not offered for a caller's STAC.
+
+Limits to keep in mind:
+
+- A host is resolved again when it is connected to, so a name whose DNS answer changes between the check and the connection (DNS rebinding) can still reach an internal address. Block egress to internal networks and to the cloud metadata endpoint at the network level as well.
+
 ## Troubleshooting
 
 ### Common Issues

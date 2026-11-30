@@ -15,7 +15,7 @@ from rasterio.transform import from_origin
 from rio_tiler.models import ImageData
 from starlette.requests import Request
 
-from titiler.openeo import cancellation
+from titiler.openeo import cancellation, urlguard
 from titiler.openeo.cancellation import (
     RequestCancelled,
     cancellable_sleep,
@@ -27,6 +27,14 @@ from titiler.openeo.factory import EndpointsFactory
 from titiler.openeo.processes.implementations import io as io_module
 from titiler.openeo.processes.implementations.data_model import RasterStack
 from titiler.openeo.stacapi import LoadStac
+
+
+@pytest.fixture
+def allow_any_url(monkeypatch):
+    """Let these reads open local paths: the URL policy itself is tested in
+    test_url_guard.py and test_load_url_load_stac_guard.py."""
+    monkeypatch.setattr(urlguard, "_is_allowed", lambda url: True)
+
 
 ITEM = {
     "type": "Feature",
@@ -335,7 +343,9 @@ def local_cog(tmp_path):
     return str(path)
 
 
-def test_load_url_reads_lazily_with_request_context(monkeypatch, local_cog):
+def test_load_url_reads_lazily_with_request_context(
+    monkeypatch, local_cog, allow_any_url
+):
     """load_url reads where the stack is read, so its read sees the flag."""
     seen = []
     real_reader = io_module._reader
@@ -359,7 +369,7 @@ def test_load_url_reads_lazily_with_request_context(monkeypatch, local_cog):
     assert seen == [event]
 
 
-def test_load_url_read_stops_when_cancelled(local_cog):
+def test_load_url_read_stops_when_cancelled(local_cog, allow_any_url):
     stack = io_module.load_url(local_cog)
 
     event = threading.Event()

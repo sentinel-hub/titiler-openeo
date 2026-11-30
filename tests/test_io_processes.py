@@ -13,6 +13,7 @@ from rasterio.io import MemoryFile
 from rasterio.transform import from_origin
 from rio_tiler.models import ImageData
 
+from titiler.openeo import urlguard
 from titiler.openeo.processes.implementations.data_model import RasterStack
 from titiler.openeo.processes.implementations.io import (
     SaveResultData,
@@ -20,6 +21,13 @@ from titiler.openeo.processes.implementations.io import (
     save_result,
 )
 from titiler.openeo.stacapi import LoadStac
+
+
+@pytest.fixture
+def allow_any_url(monkeypatch):
+    """Let these reads open local paths: the URL policy itself is tested in
+    test_url_guard.py and test_load_url_load_stac_guard.py."""
+    monkeypatch.setattr(urlguard, "_is_allowed", lambda url: True)
 
 
 @pytest.fixture
@@ -109,7 +117,7 @@ def test_load_url(cog_url):
     assert "data" in result
 
 
-def test_load_url_reads_data(local_cog):
+def test_load_url_reads_data(local_cog, allow_any_url):
     """Evaluating a load_url stack reads the COG on its native grid (issue #383)."""
     stack = load_url(local_cog)
 
@@ -121,7 +129,7 @@ def test_load_url_reads_data(local_cog):
     )
 
 
-def test_load_stac_single_item_reads_data(monkeypatch, local_cog):
+def test_load_stac_single_item_reads_data(monkeypatch, local_cog, allow_any_url):
     """Evaluating a load_stac stack built from a single Item URL works (issue #383)."""
     item = pystac.Item(
         id="tiny",
@@ -159,10 +167,12 @@ def test_load_stac_single_item_reads_data(monkeypatch, local_cog):
 
 
 @pytest.mark.vcr()
-def test_load_url_invalid():
+def test_load_url_invalid(tmp_path, allow_any_url):
     """Test loading from an invalid URL."""
+    not_a_cog = tmp_path / "not-a-cog.tif"
+    not_a_cog.write_bytes(b"not a cog")
     with pytest.raises(RasterioIOError):
-        load_url("https://example.com/not-a-cog.tif")
+        load_url(str(not_a_cog))
 
 
 def test_save_result_png(sample_image_data):
