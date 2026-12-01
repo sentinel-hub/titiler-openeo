@@ -31,8 +31,7 @@ from titiler.openeo.stacapi import LoadStac
 
 @pytest.fixture
 def allow_any_url(monkeypatch):
-    """Let these reads open local paths: the URL policy itself is tested in
-    test_url_guard.py and test_load_url_load_stac_guard.py."""
+    """Let these reads open local paths (the URL policy is tested elsewhere)."""
     monkeypatch.setattr(urlguard, "_is_allowed", lambda url: True)
 
 

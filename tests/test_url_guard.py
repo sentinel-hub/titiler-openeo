@@ -16,7 +16,6 @@ from titiler.openeo.urlguard import (
 
 PUBLIC_V4 = "93.184.215.14"
 PUBLIC_V6 = "2606:2800:21f:cb07:6820:80da:af6b:8b2c"
-
 #: Names these tests resolve, so no test makes a real DNS query.
 DNS = {
     "public.test": [PUBLIC_V4],
@@ -26,20 +25,14 @@ DNS = {
     "localhost": ["127.0.0.1", "::1"],
     "empty.test": [],
 }
-
 _real_getaddrinfo = socket.getaddrinfo
 
 
 def _fake_getaddrinfo(host, port, *args, **kwargs):
     if host in DNS:
+        family = lambda a: socket.AF_INET6 if ":" in a else socket.AF_INET  # noqa: E731
         return [
-            (
-                socket.AF_INET6 if ":" in a else socket.AF_INET,
-                socket.SOCK_STREAM,
-                socket.IPPROTO_TCP,
-                "",
-                (a, port or 0),
-            )
+            (family(a), socket.SOCK_STREAM, socket.IPPROTO_TCP, "", (a, port or 0))
             for a in DNS[host]
         ]
     # IP literals only: AI_NUMERICHOST never queries DNS, and fails for a name.
@@ -53,87 +46,53 @@ def _mock_dns(monkeypatch):
     monkeypatch.setattr(socket, "getaddrinfo", _fake_getaddrinfo)
 
 
-@pytest.mark.parametrize(
-    "url",
-    [
-        "https://public.test/a.tif",
-        "http://public.test/a.tif",
-        "HTTPS://public.test/a.tif",
-        "https://public.test:8443/a.tif?x=1#frag",
-        "https://v6public.test/a.tif",
-        f"https://{PUBLIC_V4}/a.tif",
-        f"https://[{PUBLIC_V6}]/a.tif",
-        # IPv6 forms that carry a public IPv4 address.
-        "https://[::ffff:93.184.215.14]/a.tif",
-        "https://[64:ff9b::5db8:d70e]/a.tif",
-    ],
+def _item():
+    when = pystac.utils.str_to_datetime("2021-01-01T00:00:00Z")
+    return pystac.Item(id="i", geometry=None, bbox=None, datetime=when, properties={})
+
+
+ALLOWED = f"""
+https://public.test/a.tif http://public.test/a.tif HTTPS://public.test/a.tif
+https://public.test:8443/a.tif?x=1#frag https://v6public.test/a.tif
+https://{PUBLIC_V4}/a.tif https://[{PUBLIC_V6}]/a.tif
+https://[::ffff:93.184.215.14]/a.tif https://[64:ff9b::5db8:d70e]/a.tif
+""".split()
+
+REJECTED = (
+    # Not a URL, or not http(s); characters parsers disagree on.
+    ["", None, 42, "http://public.test /a.tif", "http://public.test/a.tif\n"]
+    + """
+/etc/passwd relative/path.tif file:///etc/passwd /vsizip//tmp/a.zip/a.tif
+/vsicurl/https://public.test/a.tif /vsis3/bucket/a.tif s3://bucket/a.tif
+gs://bucket/a.tif az://container/a.tif ftp://public.test/a.tif
+zip+https://public.test/a.zip https:///etc/passwd https:public.test/a.tif
+http://127.0.0.1\\@public.test/a.tif http://public.test:99999/a.tif
+""".split()
+    # Hosts that are, or resolve to, non-public addresses.
+    + """
+http://localhost/ http://127.0.0.1/ http://127.0.0.2:8080/ http://0.0.0.0/
+http://[::1]/ http://[::]/ http://10.1.2.3/ http://172.16.0.1/ http://192.168.1.1/
+http://169.254.169.254/latest/meta-data/ http://metadata.test/latest/meta-data/
+http://100.64.0.1/ http://192.0.2.1/ http://[fc00::1]/ http://[fd12:3456::1]/
+http://[fe80::1]/ http://[fec0::1]/ http://[::ffff:127.0.0.1]/
+http://[::ffff:169.254.169.254]/ http://[::127.0.0.1]/ http://[64:ff9b::a00:1]/
+http://[2002:a00:1::]/ http://224.0.0.1/ http://[ff0e::1]/ http://240.0.0.1/
+http://255.255.255.255/ http://[2001:db8::1]/
+""".split()
+    # Every address must be public; unresolvable; the host follows the userinfo.
+    + """
+http://dual.test/ http://nxdomain.test/ http://empty.test/
+http://public.test@127.0.0.1/
+""".split()
 )
+
+
+@pytest.mark.parametrize("url", ALLOWED)
 def test_allows_public_http_urls(url):
     check_url(url)
 
 
-@pytest.mark.parametrize(
-    "url",
-    [
-        # Not a URL, or not http(s).
-        "/etc/passwd",
-        "relative/path.tif",
-        "file:///etc/passwd",
-        "/vsizip//tmp/a.zip/a.tif",
-        "/vsicurl/https://public.test/a.tif",
-        "/vsis3/bucket/a.tif",
-        "s3://bucket/a.tif",
-        "gs://bucket/a.tif",
-        "az://container/a.tif",
-        "ftp://public.test/a.tif",
-        "zip+https://public.test/a.zip",
-        "https:///etc/passwd",
-        "https:public.test/a.tif",
-        "",
-        None,
-        42,
-        # Characters parsers disagree on.
-        "http://127.0.0.1\\@public.test/a.tif",
-        "http://public.test /a.tif",
-        "http://public.test/a.tif\n",
-        "http://public.test:99999/a.tif",
-        # Hosts that are, or resolve to, non-public addresses.
-        "http://localhost/",
-        "http://127.0.0.1/",
-        "http://127.0.0.2:8080/",
-        "http://0.0.0.0/",
-        "http://[::1]/",
-        "http://[::]/",
-        "http://10.1.2.3/",
-        "http://172.16.0.1/",
-        "http://192.168.1.1/",
-        "http://169.254.169.254/latest/meta-data/",
-        "http://metadata.test/latest/meta-data/",
-        "http://100.64.0.1/",
-        "http://192.0.2.1/",
-        "http://[fc00::1]/",
-        "http://[fd12:3456::1]/",
-        "http://[fe80::1]/",
-        "http://[fec0::1]/",
-        "http://[::ffff:127.0.0.1]/",
-        "http://[::ffff:169.254.169.254]/",
-        "http://[::127.0.0.1]/",
-        "http://[64:ff9b::a00:1]/",
-        "http://[2002:a00:1::]/",
-        "http://224.0.0.1/",
-        "http://[ff0e::1]/",
-        "http://240.0.0.1/",
-        "http://255.255.255.255/",
-        "http://[2001:db8::1]/",
-        # Every address must be public, not just one.
-        "http://dual.test/",
-        # Unresolvable, or resolving to nothing.
-        "http://nxdomain.test/",
-        "http://empty.test/",
-        # The host is what follows the userinfo.
-        "http://public.test@127.0.0.1/",
-    ],
-)
+@pytest.mark.parametrize("url", REJECTED)
 def test_rejects(url):
     with pytest.raises(ProcessParameterInvalid):
         check_url(url)
@@ -155,16 +114,6 @@ def test_resolves_with_the_url_port(monkeypatch):
     with pytest.raises(ProcessParameterInvalid):
         check_url("https://public.test:8443/a.tif")
     assert seen == [("public.test", 8443)]
-
-
-def _item(properties=None):
-    return pystac.Item(
-        id="i",
-        geometry=None,
-        bbox=None,
-        datetime=pystac.utils.str_to_datetime("2021-01-01T00:00:00Z"),
-        properties=properties or {},
-    )
 
 
 def test_stamp_marks_dicts_and_items_and_overrides_the_caller():
@@ -192,7 +141,6 @@ def test_checked_signer_checks_before_signing():
 
     check = checked_signer(stamp_caller_supplied(_item()), sign)
     assert check("https://public.test/a.tif") == "https://public.test/a.tif?sig=secret"
-
     with pytest.raises(ProcessParameterInvalid) as excinfo:
         check("s3://bucket/a.tif")
     assert "secret" not in excinfo.value.message
