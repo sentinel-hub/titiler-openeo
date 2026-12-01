@@ -245,3 +245,4 @@ def test_non_string_parameter_name_is_not_a_server_error(client):
     process = _graph(node, [{"name": 5, "schema": {}, "default": 1}])
     service = _create(client, BOB, process, scope="public")
     assert _tile(client, service).status_code != 500
+    assert _result(client, process).status_code != 500

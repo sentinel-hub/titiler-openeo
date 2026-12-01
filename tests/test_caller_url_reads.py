@@ -951,6 +951,11 @@ def test_a_missing_raster_is_an_io_error_that_names_no_href_and_is_not_retried(
     assert sleeps == []
 
 
+def _same_start(handler):
+    start = handler.headers["Range"][6:].partition("-")[0]
+    return f"bytes {start}-{start}/100"
+
+
 def test_an_unreachable_raster_is_an_io_error_that_names_no_href(net):
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -969,10 +974,14 @@ def test_an_unreachable_raster_is_an_io_error_that_names_no_href(net):
         lambda h: answer(h, 200, b"II*\x00" + bytes(100)),
         lambda h: answer(h, 206, b"I", [("Content-Range", "bytes 0-0/*")]),
         lambda h: answer(h, 206, b"I"),
+        lambda h: answer(h, 200, bytes(1), [("Content-Range", _same_start(h))]),
+        lambda h: answer(h, 206, b"I", [("Content-Range", "bytes 5-5/100")]),
     ],
-    ids=["full-body", "star-size", "no-content-range"],
+    ids=["full-body", "star-size", "no-content-range", "200-with-range", "wrong-start"],
 )
 def test_a_server_without_range_requests_is_a_400_that_names_no_href(serve, handle):
+    # "200-with-range" answers every range at the right start, so only the
+    # status check refuses it.
     base, _ = serve(handle)
     with pytest.raises(ProcessParameterInvalid) as excinfo:
         io_module.load_url(f"{base}/a.tif?{SECRET}")
@@ -995,6 +1004,25 @@ def test_the_adapter_retries_a_dropped_connection_but_not_a_refusal(serve):
     with pytest.raises(ProcessParameterInvalid):
         urlguard.CheckedFetcher().fetch(f"{base}/a.xml")
     assert len(seen) == 1
+
+
+def test_an_open_error_before_any_request_names_no_href(monkeypatch):
+    def fail(path, **kwargs):
+        raise RasterioIOError(f"{path}: not recognized")
+
+    monkeypatch.setattr(urlguard.rasterio, "open", fail)
+    with pytest.raises(RasterioIOError) as excinfo:
+        urlguard.open_caller_raster(f"https://data.public.test/a.tif?{SECRET}")
+    assert SECRET not in str(excinfo.value)
+
+
+def test_the_checked_session_does_not_wait_for_retry_after(serve, monkeypatch):
+    slept = []
+    monkeypatch.setattr(urllib3.util.retry.time, "sleep", slept.append)
+    base, seen = serve(lambda h: answer(h, 503, headers=[("Retry-After", "21600")]))
+    with pytest.raises(OSError):
+        urlguard.CheckedFetcher().fetch(f"{base}/a.xml")
+    assert slept == [] and len(seen) == 1
 
 
 def test_checked_fetcher_errors_name_no_url(serve):

@@ -83,6 +83,7 @@ http://255.255.255.255/ http://[2001:db8::1]/
     + """
 http://dual.test/ http://nxdomain.test/ http://empty.test/
 http://public.test@127.0.0.1/
+http://[4000::1]/
 """.split()
 )
 
@@ -164,6 +165,7 @@ def test_checked_signer_without_signer_returns_the_href():
         ("http://0x7f.0.0.1/a.tif", PUBLIC_V4),
         ("http://2130706433/a.tif", PUBLIC_V4),
         ("http://127.1/a.tif", PUBLIC_V4),
+        ("http://0x7f000001/a.tif", PUBLIC_V4),
     ],
 )
 def test_rejects_ipv4_forms_libc_and_libcurl_may_disagree_on(
