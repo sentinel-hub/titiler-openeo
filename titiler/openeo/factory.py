@@ -29,6 +29,7 @@ from .models import openapi
 from .models import udp as udp_models
 from .models.auth import User
 from .processes.implementations.formats import encode_result, file_formats_document
+from .reader import caller_pixel_budget
 from .reader_requirements import plan_process_registry
 from .results_cache import make_results_cache
 from .services import ServicesStore, TileAssignmentStore, UdpStore
@@ -440,15 +441,19 @@ class EndpointsFactory(BaseFactory):
             # parameters=args,  # Use built-in parameter substitution instead of manual
         )
 
-        try:
-            img = pg_callable(named_parameters=parameters)
-        except NoDataAvailable as e:
-            if error_headers:
-                e.headers = error_headers  # type: ignore[attr-defined]
-            raise
+        # One pixel budget for the caller's rasters, also those read lazily
+        # while the result is encoded.
+        with caller_pixel_budget():
+            try:
+                img = pg_callable(named_parameters=parameters)
+            except NoDataAvailable as e:
+                if error_headers:
+                    e.headers = error_headers  # type: ignore[attr-defined]
+                raise
 
-        # A tile graph without `save_result` gets PNG, the format of web map tiles.
-        img = encode_result(img, raster_format="PNG")
+            # A tile graph without `save_result` gets PNG, the format of web
+            # map tiles.
+            img = encode_result(img, raster_format="PNG")
         return Response(img.data, media_type=img.media_type, headers=tile_headers)
 
     def register_routes(self):  # noqa: C901
@@ -1750,7 +1755,8 @@ class EndpointsFactory(BaseFactory):
                 parameters=process.get("parameters"),
                 results_cache=results_cache,
             )
-            result = encode_result(pg_callable(named_parameters=parameters))
+            with caller_pixel_budget():
+                result = encode_result(pg_callable(named_parameters=parameters))
 
             return Response(result.data, media_type=result.media_type)
 

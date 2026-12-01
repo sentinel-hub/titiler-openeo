@@ -16,6 +16,7 @@ import io
 import ipaddress
 import re
 import socket
+import threading
 from contextvars import ContextVar
 from typing import (
     IO,
@@ -43,6 +44,7 @@ from urllib3.exceptions import ConnectTimeoutError
 from urllib3.util.retry import Retry
 
 from .errors import ProcessParameterInvalid
+from .settings import PySTACSettings
 from .signing import ITEM_SIGNER_KEY, HrefSigner, stamp_signer_key
 
 __all__ = [
@@ -50,12 +52,16 @@ __all__ = [
     "CheckedAdapter",
     "CheckedFetcher",
     "ITEM_CALLER_SUPPLIED",
+    "PermanentReadError",
+    "caller_deadline",
     "check_url",
     "checked_signer",
     "is_caller_supplied",
     "open_caller_raster",
     "stamp_caller_supplied",
 ]
+
+_settings = PySTACSettings()
 
 #: The STAC property that marks an item whose hrefs the caller supplied, so
 #: the reader checks every href it opens for it (see `checked_signer`). Set
@@ -231,6 +237,109 @@ class _Refused(Exception):
     """
 
 
+class _OverLimit(ProcessParameterInvalid):
+    """A caller's server answered too slowly, or too much."""
+
+
+class _Deadline:
+    """Shuts down the sockets of a request still running ``seconds`` after it
+    started, which wakes a read blocked on a server that sends slowly."""
+
+    def __init__(self, seconds: float) -> None:
+        self.expired = False
+        self._sockets: List[socket.socket] = []
+        self._lock = threading.Lock()
+        self._timer = threading.Timer(seconds, self._expire)
+        self._timer.daemon = True
+        self._timer.start()
+
+    def _expire(self) -> None:
+        with self._lock:
+            self.expired = True
+            for sock in self._sockets:
+                _shut(sock)
+
+    def watch(self, sock: Optional[socket.socket]) -> None:
+        if sock is None:
+            return
+        with self._lock:
+            self._sockets.append(sock)
+            if self.expired:
+                _shut(sock)
+
+    def cancel(self) -> None:
+        self._timer.cancel()
+
+
+def _shut(sock: socket.socket) -> None:
+    # `socket.socket.shutdown`, not the `SSLSocket` override, which drops the
+    # TLS state a reading thread is using.
+    with contextlib.suppress(OSError):
+        socket.socket.shutdown(sock, socket.SHUT_RDWR)
+
+
+#: The deadline of the caller request being sent.
+_DEADLINE: ContextVar[Optional[_Deadline]] = ContextVar(
+    "urlguard_deadline", default=None
+)
+
+
+@contextlib.contextmanager
+def caller_deadline() -> Iterator[None]:
+    """Give the requests in this block `caller_deadline` seconds in all.
+
+    Raises `_OverLimit` when they run out of time. Inside another such block,
+    the outer deadline applies.
+    """
+    if _DEADLINE.get() is not None:
+        yield
+        return
+    seconds = _settings.caller_deadline
+    deadline = _Deadline(seconds)
+    token = _DEADLINE.set(deadline)
+    error = _OverLimit(
+        f"A caller-supplied URL did not answer within {seconds:g} seconds."
+    )
+    try:
+        yield
+    except Exception:
+        if deadline.expired:
+            raise error from None
+        raise
+    finally:
+        deadline.cancel()
+        _DEADLINE.reset(token)
+    if deadline.expired:  # a read cut short may end without an error
+        raise error
+
+
+def _watch(sock: Optional[socket.socket]) -> None:
+    deadline = _DEADLINE.get()
+    if deadline is not None:
+        deadline.watch(sock)
+
+
+def _read_capped(response: Response) -> bytes:
+    """The body of ``response``, refused past `caller_max_bytes`."""
+    limit = _settings.caller_max_bytes
+    chunks, size = [], 0
+    # A response that is already read (`_content`) has no stream left.
+    body = (
+        response.iter_content(1 << 16)
+        if response._content is False
+        else [response._content or b""]
+    )
+    for chunk in body:
+        size += len(chunk)
+        if size > limit:
+            response.close()
+            raise _OverLimit(
+                f"An answer from a caller-supplied URL is larger than {limit} bytes."
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 def _connect_vetted(
     conn: HTTPConnection, connect: Callable[[], socket.socket]
 ) -> socket.socket:
@@ -255,7 +364,9 @@ def _connect_vetted(
         for address in addresses:
             conn._dns_host = address
             try:
-                return connect()
+                sock = connect()
+                _watch(sock)
+                return sock
             except ConnectTimeoutError as e:  # `NewConnectionError` too
                 error = e
     finally:
@@ -267,10 +378,18 @@ class _VettedHTTPConnection(HTTPConnection):
     def _new_conn(self) -> socket.socket:
         return _connect_vetted(self, super()._new_conn)
 
+    def getresponse(self, *args: Any, **kwargs: Any) -> Any:
+        _watch(self.sock)  # a connection reused from the pool
+        return super().getresponse(*args, **kwargs)
+
 
 class _VettedHTTPSConnection(HTTPSConnection):
     def _new_conn(self) -> socket.socket:
         return _connect_vetted(self, super()._new_conn)
+
+    def getresponse(self, *args: Any, **kwargs: Any) -> Any:
+        _watch(self.sock)
+        return super().getresponse(*args, **kwargs)
 
 
 class _VettedHTTPPool(HTTPConnectionPool):
@@ -286,7 +405,8 @@ class CheckedAdapter(HTTPAdapter):
 
     The host of each request is resolved once, and a new connection is made
     only to the addresses that lookup returned, after `check_url`'s checks.
-    No proxy is used: a proxy would resolve the host itself.
+    No proxy is used: a proxy would resolve the host itself. A request has
+    `caller_deadline` seconds, and an answer read whole `caller_max_bytes`.
     """
 
     def init_poolmanager(self, *args: Any, **kwargs: Any) -> None:
@@ -313,7 +433,13 @@ class CheckedAdapter(HTTPAdapter):
             raise _refusal(request.url)
         token = _VETTED.set(addresses)
         try:
-            return super().send(request, stream, timeout, verify, cert, proxies={})
+            with caller_deadline():
+                response = super().send(
+                    request, True, timeout, verify, cert, proxies={}
+                )
+                if not stream:
+                    response._content = _read_capped(response)
+                return response
         except _Refused:
             raise _refusal(request.url) from None
         finally:
@@ -346,8 +472,9 @@ class _RangeReader(io.RawIOBase):
         self, session: requests.Session, url: str, errors: List[Exception]
     ) -> None:
         self._session, self._url, self._errors, self._pos = session, url, errors, 0
-        response, self.size = self._get(0, 0)
-        response.close()
+        with caller_deadline():
+            response, self.size = self._get(0, 0)
+            response.close()
 
     def _get(self, start: int, end: int) -> Tuple[Response, int]:
         """The response to a request for bytes ``start``-``end``, and the size."""
@@ -355,7 +482,7 @@ class _RangeReader(io.RawIOBase):
             self._url,
             headers={"Range": f"bytes={start}-{end}", "Accept-Encoding": "identity"},
             stream=True,
-            timeout=60,
+            timeout=_settings.caller_timeout,
         )
         try:
             response.raise_for_status()
@@ -385,9 +512,10 @@ class _RangeReader(io.RawIOBase):
         if end <= self._pos:
             return 0
         try:
-            response, _ = self._get(self._pos, end - 1)
-            with response:
-                data = response.raw.read(end - self._pos, decode_content=False)
+            with caller_deadline():
+                response, _ = self._get(self._pos, end - 1)
+                with response:
+                    data = response.raw.read(end - self._pos, decode_content=False)
         except Exception as e:
             self._errors.append(e)
             return 0
@@ -421,9 +549,14 @@ class CheckedFetcher:
     def fetch(self, href: str) -> bytes:
         """Return the bytes at ``href``."""
         try:
-            response = _checked_session().get(href, timeout=60)
-            response.raise_for_status()
-            return response.content
+            with caller_deadline():
+                response = _checked_session().get(
+                    href, timeout=_settings.caller_timeout
+                )
+                response.raise_for_status()
+                return response.content
+        except _OverLimit:
+            raise
         except _REFUSALS:
             raise ProcessParameterInvalid(
                 "Cannot fetch a caller-supplied file: it is, or redirects to, a "
@@ -443,8 +576,26 @@ def _failure(error: Exception) -> str:
     return "the request failed"
 
 
+class PermanentReadError(RasterioIOError):
+    """A caller-supplied raster cannot be read, and trying again will not help:
+    its server answered with an HTTP client error (4xx, but 408 and 429)."""
+
+
+def _is_permanent(error: Exception) -> bool:
+    response = getattr(error, "response", None)
+    return (
+        isinstance(error, requests.HTTPError)
+        and response is not None
+        and 400 <= response.status_code < 500
+        and response.status_code not in (408, 429)
+    )
+
+
 def _recorded_error(errors: List[Exception]) -> Exception:
     """The error to report for ``errors``, recorded while reading a raster."""
+    for error in errors:
+        if isinstance(error, _OverLimit):
+            return error
     if any(isinstance(e, _REFUSALS) for e in errors):
         return ProcessParameterInvalid(
             "Cannot read a caller-supplied raster: reading it needs a request to "
@@ -455,9 +606,8 @@ def _recorded_error(errors: List[Exception]) -> Exception:
             "Cannot read a caller-supplied raster: its server does not answer "
             "HTTP range requests."
         )
-    return RasterioIOError(
-        f"Cannot read a caller-supplied raster: {_failure(errors[0])}."
-    )
+    error_cls = PermanentReadError if _is_permanent(errors[0]) else RasterioIOError
+    return error_cls(f"Cannot read a caller-supplied raster: {_failure(errors[0])}.")
 
 
 @contextlib.contextmanager

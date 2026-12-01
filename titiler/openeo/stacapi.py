@@ -1,6 +1,7 @@
 """Stac API backend."""
 
 import logging
+import math
 from datetime import datetime
 from threading import Lock
 from typing import (
@@ -79,6 +80,7 @@ from .settings import CacheSettings, ProcessingSettings, PySTACSettings
 from .signing import stamp_signer_key
 from .urlguard import (
     CheckedAdapter,
+    caller_deadline,
     check_url,
     is_caller_supplied,
     stamp_caller_supplied,
@@ -444,6 +446,22 @@ def _validate_tile_buffer(tile_buffer: Any, process_id: str) -> Optional[float]:
     return value
 
 
+def _validate_caller_size(value: Any, name: str) -> Optional[int]:
+    """``value``, the `load_stac` ``width`` or ``height``: none, or a positive
+    integer (an int, or a float or string of one)."""
+    if value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        number = math.nan
+    if isinstance(value, bool) or not (number.is_integer() and number > 0):
+        raise ProcessParameterInvalid(
+            f"Parameter '{name}' in process 'load_stac' must be a positive integer"
+        )
+    return int(number)
+
+
 def _mask_outside_polygons(img: ImageData, polygons: List[Dict[str, Any]]) -> ImageData:
     """Set the pixels whose centre is outside the polygons to no data."""
     outside = compute_cutline_mask(polygons, img.width, img.height, img.bounds, img.crs)
@@ -523,7 +541,8 @@ class CallerStacApiIO(StacApiIO):
         if method == "POST":
             self._posted = _endpoint(href)
         try:
-            return super().request(href, method=method, parameters=parameters)
+            with caller_deadline():
+                return super().request(href, method=method, parameters=parameters)
         except APIError as e:
             # The parent turns every error into `APIError`, which the API
             # answers with a 500.
@@ -1971,6 +1990,8 @@ class LoadStac:
             NotImplementedError: If spatial_extent is not provided
         """
         tile_buffer = _validate_tile_buffer(tile_buffer, "load_stac")
+        width = _validate_caller_size(width, "width")
+        height = _validate_caller_size(height, "height")
 
         # Validate a GeoJSON extent before any read. A Collection or Catalog
         # gets the GeoJSON itself: load_collection applies it.

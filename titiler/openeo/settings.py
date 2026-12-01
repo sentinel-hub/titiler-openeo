@@ -373,9 +373,17 @@ class PySTACSettings(BaseSettings):
     # A backoff factor to apply between attempts after the second try
     retry_factor: Annotated[float, Field(ge=0.0)] = 0.0
 
-    # Seconds to wait for a catalogue a caller chose (`load_stac`) to accept a
-    # connection, and again for each read of its answer.
+    # Seconds to wait for a location a caller chose (`load_url`, `load_stac`)
+    # to accept a connection, and again for each read of its answer.
     caller_timeout: Annotated[float, Field(gt=0.0)] = 30.0
+
+    # Seconds one request to such a location may take in all, redirects and
+    # the answer included.
+    caller_deadline: Annotated[float, Field(gt=0.0)] = 60.0
+
+    # Bytes of a document read from such a location (a STAC object or page, a
+    # metadata file), after decompression.
+    caller_max_bytes: Annotated[int, Field(gt=0)] = 50_000_000
 
     model_config = SettingsConfigDict(
         env_prefix="TITILER_OPENEO_PYSTAC_",
