@@ -22,14 +22,15 @@ from .callbacks import call_overlap_resolver, recompute_each_call
 from .core import process
 from .data_model import RasterStack
 from .dimensions import (
-    is_bands_dimension,
-    is_temporal_dimension,
+    TEMPORAL_DIMENSION,
+    parse_temporal_label,
     placeholder_band_names,
+    resolve_label_dimension,
 )
 from .labels import callback_labels, find_label_index
-from .reduce import REDUCED_TEMPORAL_SENTINEL, _normalize_to_naive_utc
+from .reduce import _normalize_to_naive_utc
 from .vector_generic import merge_vector_cubes, vector_dimension, with_labels
-from .vector_model import TEMPORAL_DIMENSION, VectorCube
+from .vector_model import VectorCube
 
 __all__ = [
     "array_element",
@@ -538,11 +539,9 @@ def _rename_band_labels(
 
 def _coerce_temporal_label(label: Any) -> datetime:
     """Parse a temporal label into a naive-UTC datetime (stack keys are datetimes)."""
-    if isinstance(label, datetime):
-        return _normalize_to_naive_utc(label)
     try:
-        return _normalize_to_naive_utc(datetime.fromisoformat(str(label)))
-    except (ValueError, TypeError) as err:
+        return parse_temporal_label(label)
+    except ValueError as err:
         raise LabelsNotEnumerated(
             f"Temporal label '{label}' is not a valid ISO datetime."
         ) from err
@@ -605,15 +604,13 @@ def rename_labels(
             new = [_coerce_temporal_label(t) for t in new]
         return with_labels(data, name, _compute_renamed_labels(current, old, new))
 
+    name = resolve_label_dimension(data, dimension, "rename_labels")
     if not data:
         raise ValueError("Expected a non-empty data cube")
 
-    if is_bands_dimension(dimension):
-        return _rename_band_labels(data, source, target)
-    if is_temporal_dimension(dimension):
+    if name == TEMPORAL_DIMENSION:
         return _rename_temporal_labels(data, source, target)
-
-    raise DimensionNotAvailable(dimension)
+    return _rename_band_labels(data, source, target)
 
 
 def _merge_images_bands(
@@ -801,18 +798,13 @@ def merge_cubes(
     norm_to_key1 = {_norm(k): k for k in cube1.keys()}
     norm_to_key2 = {_norm(k): k for k in cube2.keys()}
 
-    # A temporally-reduced cube has no temporal dimension. When only one of the
-    # two cubes is reduced, `t` is not an overlapping dimension: the reduced cube
-    # is merged with each time step of the other cube (spec example 4, #436).
-    reduced = {REDUCED_TEMPORAL_SENTINEL}
-    if set(norm_to_key2) == reduced and set(norm_to_key1) != reduced:
-        norm_to_key2 = dict.fromkeys(
-            norm_to_key1, norm_to_key2[REDUCED_TEMPORAL_SENTINEL]
-        )
-    elif set(norm_to_key1) == reduced and set(norm_to_key2) != reduced:
-        norm_to_key1 = dict.fromkeys(
-            norm_to_key2, norm_to_key1[REDUCED_TEMPORAL_SENTINEL]
-        )
+    # A cube without a temporal dimension (ADR 0016 §2.3). When only one of the
+    # two cubes has one, `t` is not an overlapping dimension: the cube without
+    # it is merged with each time step of the other cube (spec example 4, #436).
+    if cube1.has_temporal_dimension and not cube2.has_temporal_dimension:
+        norm_to_key2 = dict.fromkeys(norm_to_key1, next(iter(cube2.keys())))
+    elif cube2.has_temporal_dimension and not cube1.has_temporal_dimension:
+        norm_to_key1 = dict.fromkeys(norm_to_key2, next(iter(cube1.keys())))
 
     merged_images: Dict[datetime, ImageData] = {}
     for key in sorted(norm_to_key1.keys() | norm_to_key2.keys()):
