@@ -275,3 +275,57 @@ def test_process_graph_to_geojson(process_id):
     assert result.media_type == "application/geo+json"
     document = json.loads(result.data)
     assert sorted(f["properties"]["value"] for f in document["features"]) == [1, 2]
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        # Equal as float32 (GDAL with rasterio < 1.5).
+        np.array([[1.0000000001, 1.0000000002]], dtype="float64"),
+        # Equal as double (GDAL attributes).
+        np.array([[9007199254740993, 9007199254740992]], dtype="int64"),
+    ],
+    ids=["float64", "int64"],
+)
+def test_values_are_exact(values):
+    """Two close values stay two zones, with their exact values and dtype."""
+    cube = raster_to_vector(
+        RasterStack.from_images({D1: _img(values, bounds=(0, 0, 2, 1))})
+    )
+    assert len(cube) == 2
+    assert cube.values.dtype == values.dtype
+    assert sorted(cube.values.data.tolist()) == sorted(values[0].tolist())
+
+
+def test_dtype_is_promoted_over_dates():
+    """A uint8 date and a float32 date: the float value is not truncated."""
+    stack = RasterStack.from_images(
+        {
+            D1: _img(ZONES),
+            D2: _img(np.full((4, 4), 2.5, dtype="float32")),
+        }
+    )
+    cube = raster_to_vector(stack)
+    assert cube.values.dtype == np.float32
+    assert sorted(cube.values.data.tolist()) == [1.0, 2.0, 2.5]
+
+
+def test_skipped_date_is_not_counted():
+    """A date whose read fails is left out: one date left, so no `t` property."""
+    from rio_tiler.errors import TileOutsideBounds
+
+    def outside():
+        raise TileOutsideBounds("no data for this date")
+
+    stack = RasterStack(
+        tasks=[(lambda: _img(ZONES), {"datetime": D1}), (outside, {"datetime": D2})],
+        timestamp_fn=lambda asset: asset["datetime"],
+        width=4,
+        height=4,
+        bounds=(0, 0, 4, 4),
+        dst_crs=CRS.from_epsg(4326),
+    )
+    assert len(list(stack.keys())) == 2
+    cube = raster_to_vector(stack)
+    assert len(cube) == 2
+    assert cube.properties == [{}, {}]

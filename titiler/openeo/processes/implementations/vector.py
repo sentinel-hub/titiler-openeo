@@ -68,15 +68,18 @@ def raster_to_vector(data: RasterStack) -> VectorCube:
     settings = ProcessingSettings()
     max_features = settings.max_vector_features
     edges = 0
-    dates = [key for key in data.keys() if key != REDUCED_TEMPORAL_SENTINEL]
+    # `items()` realizes the slices and leaves out those that failed (for
+    # example `TileOutsideBounds`): count the dates on the slices that exist.
+    items = list(data.items())
+    dates = [key for key, _ in items if key != REDUCED_TEMPORAL_SENTINEL]
     with_dates = len(dates) > 1
 
     crs = None
     geometries: List[Optional[Dict[str, Any]]] = []
     properties: List[Dict[str, Any]] = []
-    values: List[Any] = []
-    dtype = None
-    for key, img in data.items():
+    # The values of each slice, in the dtype of the slice.
+    slices: List[numpy.ndarray] = []
+    for key, img in items:
         if img.count != 1:
             raise ProcessParameterInvalid(
                 f"raster_to_vector needs a raster data cube with one band, got "
@@ -89,7 +92,6 @@ def raster_to_vector(data: RasterStack) -> VectorCube:
         source = band.data
         if source.dtype == bool:
             source = source.astype("uint8")
-        dtype = dtype or source.dtype
         # GDAL makes all the polygons before the first one: check the work
         # before it starts.
         edges += _zone_edges(source, valid)
@@ -99,8 +101,16 @@ def raster_to_vector(data: RasterStack) -> VectorCube:
             )
         transform = from_bounds(*img.bounds, img.width, img.height)
 
-        for geometry, value in shapes(
-            source, mask=valid, connectivity=4, transform=transform
+        # GDAL polygonizes integer codes, one for each distinct value, and each
+        # polygon gets its value back from `uniques`. GDAL reads the pixel
+        # values as float32 (rasterio < 1.5) or double, so two float64 values,
+        # or two int64 values above 2**53, would become one zone.
+        uniques, inverse = numpy.unique(source[valid], return_inverse=True)
+        codes = numpy.zeros(source.shape, dtype="int32")
+        codes[valid] = inverse.reshape(-1) + 1
+        found: List[int] = []
+        for geometry, code in shapes(
+            codes, mask=valid, connectivity=4, transform=transform
         ):
             if len(geometries) >= max_features:
                 raise VectorFeatureLimitExceeded("raster_to_vector", max_features)
@@ -108,13 +118,17 @@ def raster_to_vector(data: RasterStack) -> VectorCube:
                 geometry = transform_geom(img.crs, crs, geometry)
             geometries.append(geometry)
             properties.append({"t": key} if with_dates else {})
-            values.append(value)
+            found.append(int(code) - 1)
+        slices.append(uniques[numpy.asarray(found, dtype=numpy.intp)])
 
+    # The dtype of the values is promoted over the slices: a uint8 slice and a
+    # float32 slice give float32 values.
+    values = numpy.concatenate(slices) if slices else numpy.zeros(0, "float64")
     return VectorCube(
         geometries=geometries,
         crs=crs or WGS84_CRS,
         properties=properties,
-        values=numpy.ma.masked_array(numpy.asarray(values, dtype=dtype or "float64")),
+        values=numpy.ma.masked_array(values),
     )
 
 
