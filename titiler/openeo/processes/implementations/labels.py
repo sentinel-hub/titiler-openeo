@@ -29,6 +29,7 @@ __all__ = [
     "callback_labels",
     "find_label_index",
     "labeled_parameters",
+    "output_label",
 ]
 
 
@@ -46,6 +47,19 @@ def callback_label(label: Any) -> Any:
 def callback_label_list(labels: Sequence[Any]) -> List[Any]:
     """Return the labels in the form that a callback gets."""
     return [callback_label(label) for label in labels]
+
+
+def output_label(label: Any) -> Any:
+    """Return a label in the form of a result: a number or a string.
+
+    A temporal label is an RFC 3339 string (ADR 0016 §2.3). A numpy scalar
+    becomes a Python number.
+    """
+    if isinstance(label, datetime):
+        return to_naive_utc(label).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if isinstance(label, numpy.generic):
+        return label.item()
+    return label
 
 
 def labeled_parameters(

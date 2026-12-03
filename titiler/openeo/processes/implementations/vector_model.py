@@ -154,6 +154,9 @@ class VectorCube:
             `None` for a cube that has geometries only.
         dims: The dimension names. The first one is always `geometry`.
         labels: The labels of each dimension other than `geometry`.
+        dim_types: The type of a dimension whose name does not give it, for
+            example after `rename_dimension` (ADR 0016 §2.5). By default `t`
+            is temporal, `bands` is bands and another name is other.
 
     """
 
@@ -163,6 +166,7 @@ class VectorCube:
     values: Optional[numpy.ma.MaskedArray] = None
     dims: Tuple[str, ...] = (GEOMETRY_DIMENSION,)
     labels: Dict[str, List[Any]] = field(default_factory=dict)
+    dim_types: Dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         """Check that the parts of the cube agree."""
@@ -210,6 +214,8 @@ class VectorCube:
         """
         if name not in self.dims:
             raise DimensionNotAvailable(name)
+        if name in self.dim_types:
+            return self.dim_types[name]
         if name == GEOMETRY_DIMENSION:
             return GEOMETRY_TYPE
         canonical = canonical_dimension(name)
@@ -218,6 +224,13 @@ class VectorCube:
         if canonical is not None:
             return BANDS_TYPE
         return OTHER_TYPE
+
+    def dimension_of_type(self, kind: str) -> Optional[str]:
+        """Return the name of the first dimension of type `kind`, or None."""
+        for name in self.dims:
+            if self.dimension_type(name) == kind:
+                return name
+        return None
 
     def dimension_labels(self, name: str) -> List[Any]:
         """Return the labels of a dimension, in the order of the cube.
@@ -243,6 +256,7 @@ class VectorCube:
             values=None if self.values is None else self.values[index],
             dims=self.dims,
             labels=self.labels,
+            dim_types=self.dim_types,
         )
 
     def numeric_values(self) -> Optional[numpy.ma.MaskedArray]:
@@ -363,19 +377,21 @@ class VectorCube:
             name: _unique_name(str(name), used) for name in property_names
         }
 
+        # The temporal dimension, whatever its name, becomes the date column.
+        temporal = self.dimension_of_type(TEMPORAL_TYPE)
         if self.values is None:
             values = numpy.ma.masked_all((len(self), 1, 0), dtype=object)
             dates: List[Any] = [None]
             value_names: List[str] = []
         else:
-            other = [dim for dim in self.dims[1:] if dim != TEMPORAL_DIMENSION]
-            if TEMPORAL_DIMENSION in self.dims:
-                axis = self.dims.index(TEMPORAL_DIMENSION)
+            other = [dim for dim in self.dims[1:] if dim != temporal]
+            if temporal is not None:
+                axis = self.dims.index(temporal)
                 values = numpy.ma.MaskedArray(
                     numpy.moveaxis(self.values.data, axis, 1),
                     mask=numpy.moveaxis(numpy.ma.getmaskarray(self.values), axis, 1),
                 )
-                dates = list(self.labels[TEMPORAL_DIMENSION])
+                dates = list(self.labels[temporal])
             else:
                 values = self.values[:, numpy.newaxis]
                 dates = [None]
@@ -388,11 +404,7 @@ class VectorCube:
                 if other
                 else ["value"]
             )
-        t_column = (
-            _unique_name(TEMPORAL_DIMENSION, used)
-            if TEMPORAL_DIMENSION in self.dims
-            else None
-        )
+        t_column = _unique_name(temporal, used) if temporal is not None else None
         value_columns = [_unique_name(name, used) for name in value_names]
 
         columns: Dict[str, List[Any]] = {

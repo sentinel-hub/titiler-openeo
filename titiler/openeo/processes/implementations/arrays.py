@@ -13,6 +13,7 @@ from ...errors import (  # noqa: F401 (OverlapResolverMissing: imported from her
     ArrayElementParameterConflict,
     ArrayElementParameterMissing,
     ArrayNotLabeled,
+    DimensionExists,
     DimensionNotAvailable,
     OpenEOException,
     OverlapResolverMissing,
@@ -21,13 +22,14 @@ from ...errors import (  # noqa: F401 (OverlapResolverMissing: imported from her
 from .callbacks import call_overlap_resolver, recompute_each_call
 from .core import process
 from .data_model import RasterStack
+from .dimension_processes import add_dimension  # noqa: F401 (imported from here)
 from .dimensions import (
-    TEMPORAL_DIMENSION,
+    TEMPORAL_TYPE,
+    label_dimension_type,
     parse_temporal_label,
     placeholder_band_names,
-    resolve_label_dimension,
 )
-from .labels import callback_labels, find_label_index
+from .labels import callback_labels, find_label_index, output_label
 from .reduce import _normalize_to_naive_utc
 from .vector_generic import merge_vector_cubes, vector_dimension, with_labels
 from .vector_model import VectorCube
@@ -42,7 +44,6 @@ __all__ = [
     "to_image",
     "array_create",
     "create_data_cube",
-    "add_dimension",
     "merge_cubes",
     "rename_labels",
 ]
@@ -165,13 +166,6 @@ def array_element(
     return numpy.take(array_data, index, axis=0)
 
 
-def _output_label(label: Any) -> Any:
-    """Return a label in the form of the `array_labels` result: number or string."""
-    if isinstance(label, datetime):
-        return _normalize_to_naive_utc(label).strftime("%Y-%m-%dT%H:%M:%SZ")
-    return label
-
-
 @process
 def array_labels(
     data: Union[ArrayLike, RasterStack],
@@ -192,7 +186,7 @@ def array_labels(
     """
     labels = callback_labels(data, named_parameters)
     if labels is not None:
-        return [_output_label(label) for label in labels]
+        return [output_label(label) for label in labels]
     shape = (len(data),) if isinstance(data, (list, tuple)) else numpy.shape(data)
     return list(range(shape[0])) if shape else []
 
@@ -363,97 +357,6 @@ def create_data_cube() -> RasterStack:
     return {}  # type: ignore[return-value]
 
 
-@process
-def add_dimension(
-    data: RasterStack, name: str, label: Union[str, float], type: str = "other"
-) -> RasterStack:
-    """Adds a new named dimension to the data cube.
-
-    Args:
-        data: A data cube to add the dimension to.
-        name: Name for the dimension.
-        label: A dimension label.
-        type: The type of dimension. Defaults to 'other'.
-
-    Returns:
-        The data cube with a newly added dimension.
-
-    Raises:
-        ValueError: If trying to add a spatial dimension (not supported).
-        DimensionExists: If a band dimension is added to a multi-band cube.
-    """
-    if type == "spatial":
-        raise ValueError(
-            "Cannot add spatial dimensions - they are inherent to the raster data"
-        )
-
-    # For empty data cube, we can add any non-spatial dimension
-    if not data:
-        new_data = {
-            datetime.now(): ImageData(
-                numpy.ma.masked_array(array_create()),
-                metadata={"dimension": name, "label": label, "type": type},
-                bounds=(0, 0, 1, 1),
-                crs="EPSG:4326",
-            )
-        }
-        return RasterStack.from_images(new_data)
-
-    if type in ("bands", "spectral"):
-        # For spectral/band dimensions: label the band_descriptions of every image.
-        # The added dimension has a single label, so the images must end up with
-        # exactly one band name — that name is what merge_cubes uses to detect
-        # overlap. Appending instead of setting would leave more labels than the
-        # array has bands (e.g. ["vv", "vv_before"] on a 1-band image after
-        # reduce_dimension("spectral")), and merge_cubes would then see a phantom
-        # shared band and raise OverlapResolverMissing for logically distinct cubes.
-        result: Dict[datetime, ImageData] = {}
-        for key in data.keys():
-            img = data[key]
-            band_count = img.array.shape[0] if img.array.ndim == 3 else 1
-            if band_count > 1:
-                raise DimensionExists(
-                    f"A dimension with the name '{name}' already exists: the data cube "
-                    f"has {band_count} bands, so a new single-label band dimension "
-                    "cannot be added. Reduce the spectral dimension first."
-                )
-            new_bands = [str(label)]
-            result[key] = ImageData(
-                img.array,
-                assets=img.assets,
-                crs=img.crs,
-                bounds=img.bounds,
-                band_descriptions=new_bands,
-                metadata=img.metadata or {},
-            )
-        return RasterStack.from_images(result)
-
-    # For temporal/other dimensions: add a new temporal entry (preserves existing images)
-    image_refs = data.get_image_refs()
-    if not image_refs:
-        raise ValueError("No image refs available for metadata")
-    _, first_ref = image_refs[0]
-    empty_array = numpy.ma.masked_array(
-        numpy.zeros((1, first_ref.height, first_ref.width)),
-        mask=True,
-    )
-    new_data = dict(data.items())
-    new_data[datetime.now()] = ImageData(
-        empty_array,
-        metadata={"dimension": name, "label": label, "type": type},
-        crs=first_ref.crs,
-        bounds=first_ref.bounds,
-    )
-    return RasterStack.from_images(new_data)
-
-
-class DimensionExists(OpenEOException):
-    """Raised when adding a dimension the data cube already has."""
-
-    def __init__(self, message: str) -> None:
-        super().__init__(message=message, code="DimensionExists", status_code=400)
-
-
 class LabelMismatch(OpenEOException):
     """Raised when the number of source and target labels don't match."""
 
@@ -599,16 +502,16 @@ def rename_labels(
         current = list(data.labels[name])
         old: List[Any] = list(source)
         new: List[Any] = list(target)
-        if name == TEMPORAL_DIMENSION:
+        if data.dimension_type(name) == TEMPORAL_TYPE:
             old = [_coerce_temporal_label(s) for s in old]
             new = [_coerce_temporal_label(t) for t in new]
         return with_labels(data, name, _compute_renamed_labels(current, old, new))
 
-    name = resolve_label_dimension(data, dimension, "rename_labels")
+    kind = label_dimension_type(data, dimension, "rename_labels")
     if not data:
         raise ValueError("Expected a non-empty data cube")
 
-    if name == TEMPORAL_DIMENSION:
+    if kind == TEMPORAL_TYPE:
         return _rename_temporal_labels(data, source, target)
     return _rename_band_labels(data, source, target)
 
