@@ -27,6 +27,7 @@ from ...errors import (
 from ...settings import ProcessingSettings
 from .callbacks import call_overlap_resolver, call_reducer
 from .dimensions import canonical_dimension
+from .labels import callback_label_list
 from .vector_model import (
     GEOMETRY_DIMENSION,
     TEMPORAL_DIMENSION,
@@ -134,7 +135,13 @@ def reduce_vector(
         result = numpy.ma.masked_all(data.shape[1:], dtype=data.dtype)
     else:
         result = numpy.ma.asanyarray(
-            call_reducer(reducer, data, context, named_parameters)
+            call_reducer(
+                reducer,
+                data,
+                context,
+                named_parameters,
+                labels=callback_label_list(cube.labels[name]),
+            )
         )
     if result.shape != data.shape[1:]:
         raise ProcessParameterInvalid(

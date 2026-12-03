@@ -201,13 +201,14 @@ openeo-processes-dask and VITO (§1.3):
 - `array_element`, `array_labels`, `array_find_label` and
   `array_interpolate_linear` use these labels only if their `data` **is** the
   callback's `data` (`data is named_parameters["data"]`, §1.5). Otherwise
-  the array has no labels: `array_element(label=...)` and `array_labels`
-  throw `ArrayNotLabeled`, as the specification says. Thus a derived array
-  (for example the result of `array_filter`) never gets labels that do not
-  match it.
+  the array has no labels, and the processes do what the specification says
+  for an array without labels: `array_element(label=...)` throws
+  `ArrayNotLabeled`, `array_labels` gives the indices and
+  `array_find_label` gives null. Thus a derived array (for example the
+  result of `array_apply`) never gets labels that do not match it.
 - A `t` reducer still gets the `RasterStack`, so that `mean`, `first` and
   the other streaming reducers keep their lazy path. The stack is a labeled
-  array: its keys are the labels. One helper, `labels_of(data,
+  array: its keys are the labels. One helper, `labels.callback_labels(data,
   named_parameters)`, gives the labels for a stack, a dict or a sidecar.
 - Labels are compared in their callback form (§2.3): a date string in the
   graph is parsed before the comparison.

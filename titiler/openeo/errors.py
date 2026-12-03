@@ -513,3 +513,60 @@ class STACLoadError(OpenEOException):
             code="STACLoadError",
             status_code=status.HTTP_400_BAD_REQUEST,
         )
+
+
+class ArrayElementNotAvailable(OpenEOException):
+    """The array has no element with the index or label."""
+
+    def __init__(self, message: str):
+        """Initialize error with the message."""
+        super().__init__(
+            message=message,
+            code="ArrayElementNotAvailable",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+
+
+class ArrayElementParameterMissing(OpenEOException):
+    """`array_element` has neither `index` nor `label`."""
+
+    def __init__(self) -> None:
+        """Initialize error with the message of the specification."""
+        super().__init__(
+            message=(
+                "The process `array_element` requires either the `index` or "
+                "`label` parameter to be set."
+            ),
+            code="ArrayElementParameterMissing",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+
+
+class ArrayElementParameterConflict(OpenEOException):
+    """`array_element` has both `index` and `label`."""
+
+    def __init__(self) -> None:
+        """Initialize error with the message of the specification."""
+        super().__init__(
+            message=(
+                "The process `array_element` only allows that either the "
+                "`index` or the `label` parameter is set."
+            ),
+            code="ArrayElementParameterConflict",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+
+
+class ArrayNotLabeled(OpenEOException):
+    """A process needs a labeled array, but the array has no labels."""
+
+    def __init__(self) -> None:
+        """Initialize error with the message of the specification."""
+        super().__init__(
+            message=(
+                "The array is not a labeled array, but the `label` parameter "
+                "is set. Use the `index` instead."
+            ),
+            code="ArrayNotLabeled",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )

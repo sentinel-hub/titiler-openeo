@@ -53,9 +53,13 @@ from rasterio.features import bounds as geometry_bounds
 from rasterio.features import rasterize
 
 from ...errors import DimensionNotAvailable, GeometriesOverlap, ProcessParameterInvalid
-from .callbacks import DIMENSION_LABELS_PARAMETER, recompute_each_call
+from .callbacks import recompute_each_call
 from .data_model import ImageData, RasterStack
-from .dimensions import is_bands_dimension, is_temporal_dimension
+from .dimensions import (
+    is_bands_dimension,
+    is_temporal_dimension,
+    placeholder_band_names,
+)
 from .geometry_grid import (
     AREA_TYPES,
     as_vector_cube,
@@ -64,6 +68,7 @@ from .geometry_grid import (
     stack_grid,
     window_bounds,
 )
+from .labels import labeled_parameters
 from .vector_generic import apply_vector
 from .vector_model import VectorCube
 
@@ -86,6 +91,13 @@ def _dimension_labels(labels: Optional[Sequence[Any]], count: int) -> List[str]:
     if labels and len(labels) == count:
         return [str(label) for label in labels]
     return [str(i) for i in range(count)]
+
+
+def _band_labels(names: Optional[Sequence[str]], count: int) -> List[str]:
+    """Return the band names for a callback, or placeholders if they do not fit."""
+    if names and len(names) == count:
+        return list(names)
+    return placeholder_band_names(count)
 
 
 def _band_count(array: numpy.ndarray) -> int:
@@ -196,8 +208,6 @@ def apply_dimension(
         if len(data) <= 1:
             return data
 
-        # The callback's data is a labeled array: give it the temporal labels.
-        named_parameters[DIMENSION_LABELS_PARAMETER] = list(data.keys())
         return _apply_temporal_dimension(
             data, process, positional_parameters, named_parameters, target_dimension
         )
@@ -209,7 +219,11 @@ def apply_dimension(
             # Get the single image and apply on its spectral dimension
             key = next(iter(data))
             result_img = _apply_spectral_dimension_single_image(
-                data[key], process, positional_parameters, named_parameters
+                data[key],
+                process,
+                positional_parameters,
+                named_parameters,
+                band_names=data.band_names,
             )
             return RasterStack.from_images({key: result_img})
         else:
@@ -259,11 +273,14 @@ def _apply_temporal_dimension(
     # with ``isinstance(x, numpy.ndarray)`` (e.g. ``max``).
     stacked = _stack_rasterstack(data)
 
-    # Apply the process to the temporal dimension (call the callback ONCE)
+    # Apply the process to the temporal dimension (call the callback ONCE).
+    # The callback's data is a labeled array: its labels are the dates.
     result_array = process(
         stacked,  # Pass as positional argument: (n_times, bands, height, width)
         positional_parameters=positional_parameters,
-        named_parameters=named_parameters,
+        named_parameters=labeled_parameters(
+            named_parameters, stacked, list(data.keys())
+        ),
     )
 
     # Validate the result
@@ -344,6 +361,7 @@ def _apply_spectral_dimension_single_image(
     process: Callable,
     positional_parameters: Dict,
     named_parameters: Dict,
+    band_names: Optional[Sequence[str]] = None,
 ) -> ImageData:
     """Apply a process to the spectral dimension of a single ImageData.
 
@@ -352,16 +370,21 @@ def _apply_spectral_dimension_single_image(
         process: A process function to apply on the spectral dimension
         positional_parameters: Positional parameters for the process
         named_parameters: Named parameters for the process
+        band_names: The band names of the cube (the labels of the callback's
+            data). The band descriptions of `data` if not given.
 
     Returns:
         An ImageData with the process applied to the spectral dimension
     """
     # Apply process to the spectral dimension
-    # Pass the array (bands, height, width) to the process
+    # Pass the array (bands, height, width) to the process, with the band
+    # names as its labels.
+    array = data.array
+    labels = _band_labels(band_names or data.band_descriptions, array.shape[0])
     result_array = process(
-        data.array,  # Pass the numpy array, not the ImageData object
+        array,  # Pass the numpy array, not the ImageData object
         positional_parameters=positional_parameters,
-        named_parameters=named_parameters,
+        named_parameters=labeled_parameters(named_parameters, array, labels),
     )
 
     # Ensure result maintains spatial dimensions
@@ -440,10 +463,14 @@ def _apply_spectral_dimension_stack(
     stacked = numpy.ma.stack([img.array for img in images], axis=0)
     transposed = numpy.moveaxis(stacked, 1, 0)  # (bands, time, height, width)
 
+    # The callback's data is a labeled array: its labels are the band names.
+    band_labels = _band_labels(
+        data.band_names or images[0].band_descriptions, transposed.shape[0]
+    )
     result_array = process(
         transposed,
         positional_parameters=positional_parameters,
-        named_parameters=named_parameters,
+        named_parameters=labeled_parameters(named_parameters, transposed, band_labels),
     )
 
     if not isinstance(result_array, numpy.ndarray):

@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 from rio_tiler.models import ImageData
 
+from titiler.openeo.errors import ArrayElementNotAvailable
 from titiler.openeo.processes.implementations.apply import (
     DimensionNotAvailable,
     apply,
@@ -255,14 +256,14 @@ def test_array_element_stack_label(sample_raster_stack):
 
 @pytest.mark.parametrize("label", ["2021-01-03", "not-a-date"])
 def test_array_element_stack_label_not_found(sample_raster_stack, label):
-    """A label that is not a time step of the stack raises KeyError."""
-    with pytest.raises(KeyError, match="not found"):
+    """A label that is not a time step of the stack: ArrayElementNotAvailable."""
+    with pytest.raises(ArrayElementNotAvailable, match="label"):
         array_element(sample_raster_stack, label=label)
 
 
 def test_array_element_stack_index_out_of_bounds(sample_raster_stack):
-    """An index past the last time step raises IndexError."""
-    with pytest.raises(IndexError, match="out of bounds"):
+    """An index past the last time step: ArrayElementNotAvailable."""
+    with pytest.raises(ArrayElementNotAvailable, match="out of bounds"):
         array_element(sample_raster_stack, 2)
 
 
