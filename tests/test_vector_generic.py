@@ -240,7 +240,7 @@ def test_filter_labels(dimension, condition, labels):
     """The condition gets the labels; dates are UTC datetimes."""
     result = _run("filter_labels", dimension=dimension, condition=condition)
     assert result.labels[dimension] == labels
-    assert result.values.shape[1:] == (1, 2) if dimension == "t" else (2, 1)
+    assert result.values.shape[1:] == ((1, 2) if dimension == "t" else (2, 1))
 
 
 def test_filter_labels_load_geojson_properties():
@@ -452,3 +452,35 @@ def test_empty_dimension_is_saved(format_name):
     cube = _run("filter_temporal", extent=["2030-01-01", None])
     result = PROCESSES["save_result"].implementation(data=cube, format=format_name)
     assert result.data
+
+
+def test_reduce_after_a_filter_with_no_match():
+    """No `t` label left: each cell has no data, and the reducer is not called."""
+    empty = _run("filter_temporal", extent=["2030-01-01", None])
+    result = _run(
+        "reduce_dimension",
+        empty,
+        dimension="t",
+        reducer=_callback("first", data={"from_parameter": "data"}),
+    )
+    assert result.dims == ("geometry", "bands")
+    assert result.values.shape == (2, 2)
+    assert result.values.mask.all()
+
+
+def test_filter_bbox_is_ogc_within():
+    """On the boundary only (a corner point, an edge line): not within the box."""
+    cube = VectorCube(
+        geometries=[
+            {"type": "Point", "coordinates": [2.5, 49.5]},
+            {"type": "LineString", "coordinates": [[2.5, 49.6], [2.5, 50.0]]},
+            {
+                "type": "Polygon",
+                "coordinates": [[[2.5, 49.5], [3.0, 49.5], [3.0, 50.0], [2.5, 49.5]]],
+            },
+        ],
+        properties=[{"id": i} for i in range(3)],
+    )
+    extent = {"west": 2.5, "south": 49.5, "east": 4.0, "north": 51.0}
+    result = _run("filter_bbox", cube, extent=extent)
+    assert [p["id"] for p in result.properties] == [2]

@@ -17,7 +17,12 @@ from rasterio.crs import CRS
 
 from ...errors import DimensionNotAvailable, ProcessParameterInvalid
 from .callbacks import call_reducer
-from .vector_model import GEOMETRY_DIMENSION, TEMPORAL_DIMENSION, VectorCube
+from .vector_model import (
+    GEOMETRY_DIMENSION,
+    TEMPORAL_DIMENSION,
+    VectorCube,
+    is_empty_geometry,
+)
 
 # The other names of the `t` and `bands` dimensions, as for raster data cubes.
 TEMPORAL_ALIASES = ("t", "temporal", "time")
@@ -121,7 +126,15 @@ def reduce_vector(
         numpy.moveaxis(values.data, axis, 0),
         mask=numpy.moveaxis(numpy.ma.getmaskarray(values), axis, 0),
     )
-    result = numpy.ma.asanyarray(call_reducer(reducer, data, context, named_parameters))
+    if data.shape[0] == 0:
+        # No label left (for example after a filter with no match): no value
+        # to reduce, so each cell has no data. The reducer is not called:
+        # `first` and others fail on an empty array.
+        result = numpy.ma.masked_all(data.shape[1:], dtype=data.dtype)
+    else:
+        result = numpy.ma.asanyarray(
+            call_reducer(reducer, data, context, named_parameters)
+        )
     if result.shape != data.shape[1:]:
         raise ProcessParameterInvalid(
             f"reduce_dimension: the reducer must return one value for each "
@@ -200,12 +213,28 @@ def filter_vector_bbox(
     north: float,
     crs: CRS,
 ) -> VectorCube:
-    """Keep the geometries that are fully within a bounding box.
+    """Keep the geometries that are fully within a bounding box (OGC `within`).
 
-    The geometries are reprojected to the CRS of the box. A geometry is in an
-    axis-aligned box if and only if its bounds are in the box, so this needs
-    no geometry library. Null and empty geometries are removed.
+    The geometries are reprojected to the CRS of the box. Null and empty
+    geometries are removed. With shapely (the `vector` extra), the test is the
+    exact OGC `within`: a geometry on the boundary of the box only (for
+    example a point on a corner) is not within. Without shapely, the test is
+    on the bounds, which also keeps such a geometry.
     """
+    try:
+        import shapely
+        from shapely.geometry import shape
+    except ImportError:  # pragma: no cover - the Docker image has the extra
+        shapely = None
+    if shapely is not None:
+        geometries = cube._geometries_in(crs)
+        present = [i for i, g in enumerate(geometries) if not is_empty_geometry(g)]
+        within = shapely.within(
+            numpy.array([shape(geometries[i]) for i in present], dtype=object),
+            shapely.box(west, south, east, north),
+        )
+        return cube.select([i for i, ok in zip(present, within) if ok])
+
     keep = []
     for i, geometry in enumerate(cube._geometries_in(crs)):
         if not geometry:
