@@ -56,8 +56,10 @@ from .data_model import ImageRef, RasterStack, _normalize_to_naive_utc
 from .dimensions import (
     is_bands_dimension,
     is_temporal_dimension,
+    placeholder_band_names,
     require_temporal_dimension,
 )
+from .labels import callback_label_list
 from .vector_generic import reduce_vector
 from .vector_model import VectorCube
 
@@ -527,7 +529,17 @@ def _reduce_spectral_dimension_stack(
     # Input shape: (bands, time, height, width)
     # Expected output shape: (time, height, width) for full reduction
     #                    or: (reduced_bands, time, height, width) for partial reduction
-    reduced_data = call_reducer(reducer, transposed_data, context, named_parameters)
+    # The reducer's data is a labeled array: its labels are the band names.
+    band_names = data.band_names or metadata_list[0]["band_descriptions"]
+    if len(band_names) != transposed_data.shape[0]:
+        band_names = placeholder_band_names(transposed_data.shape[0])
+    reduced_data = call_reducer(
+        reducer,
+        transposed_data,
+        context,
+        named_parameters,
+        labels=callback_label_list(band_names),
+    )
 
     # Validate the reducer output - must NOT be a RasterStack or dict
     if isinstance(reduced_data, dict):

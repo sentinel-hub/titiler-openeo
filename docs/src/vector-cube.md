@@ -164,9 +164,6 @@ See the [admin guide](admin-guide.md) for the other settings.
 
 ## Known limits
 
-- In a `bands` reducer, `array_element` works with `index`, not with `label`
-  (raster and vector data cubes). See
-  [#511](https://github.com/sentinel-hub/titiler-openeo/issues/511).
 - On raster data cubes, a filter with no match gives `NoDataAvailable` in some
   processes and an empty result in others (#511).
 - `merge_cubes` compares geometries exactly. A geometry that was reprojected
