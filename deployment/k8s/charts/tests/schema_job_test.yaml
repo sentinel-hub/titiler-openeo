@@ -349,3 +349,26 @@ tests:
           content:
             name: TITILER_OPENEO_STORE_URL
             value: ignored
+
+  # The Job writes no file, so it needs no /tmp with a read-only root; and a
+  # ReadWriteOnce volume from extraVolumes could not attach on a second node.
+  - it: should not mount extraVolumes, even with a read-only root
+    set:
+      database.type: "postgresql"
+      postgresql.enabled: true
+      postgresql.auth.password: "supersecret"
+      securityContext.readOnlyRootFilesystem: true
+      extraVolumes:
+        - name: tmp
+          emptyDir: {}
+      extraVolumeMounts:
+        - name: tmp
+          mountPath: /tmp
+    asserts:
+      - notExists:
+          path: spec.template.spec.volumes
+      - notExists:
+          path: spec.template.spec.containers[0].volumeMounts
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem
+          value: true
