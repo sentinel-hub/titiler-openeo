@@ -10,9 +10,22 @@ import itertools
 import json
 from dataclasses import dataclass, field
 from datetime import date
-from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
+from typing import (
+    Annotated,
+    Any,
+    Dict,
+    Iterable,
+    Iterator,
+    List,
+    Optional,
+    Tuple,
+    Union,
+)
 
 import numpy
+from geojson_pydantic import Feature, FeatureCollection
+from geojson_pydantic.geometries import Geometry
+from pydantic import Field, TypeAdapter, ValidationError
 from rasterio.crs import CRS
 from rasterio.warp import transform_geom
 from rio_tiler.constants import WGS84_CRS
@@ -24,12 +37,45 @@ TEMPORAL_DIMENSION = "t"
 _SCALARS = (str, int, float, bool, date)
 
 
+# GeoJSON (RFC 7946), with the `type` member as discriminator: an error
+# names the type that was given, not every type of the union.
+_GEOJSON: TypeAdapter[Any] = TypeAdapter(
+    Annotated[Union[FeatureCollection, Feature, Geometry], Field(discriminator="type")]
+)
+
+
+def _with_properties(feature: Any) -> Any:
+    """Return the feature with `"properties": null` if it has no such member.
+
+    RFC 7946 requires the member, but hand-written GeoJSON often leaves it out.
+    """
+    if isinstance(feature, dict) and "properties" not in feature:
+        return {**feature, "properties": None}
+    return feature
+
+
 def _normalize_features(obj: Any) -> List[Dict[str, Any]]:
-    """Return the features of a GeoJSON FeatureCollection, Feature or Geometry."""
+    """Return the features of a GeoJSON FeatureCollection, Feature or Geometry.
+
+    Raises:
+        ValueError: If the object is not valid GeoJSON (geojson-pydantic).
+
+    """
     if not isinstance(obj, dict) or "type" not in obj:
         raise ValueError("Invalid GeoJSON format")
+    if obj["type"] == "FeatureCollection" and isinstance(obj.get("features"), list):
+        obj = {**obj, "features": [_with_properties(f) for f in obj["features"]]}
+    elif obj["type"] == "Feature":
+        obj = _with_properties(obj)
+    try:
+        _GEOJSON.validate_python(obj)
+    except ValidationError as error:
+        first = error.errors()[0]
+        where = ".".join(str(part) for part in first["loc"])
+        at = f" at {where}" if where else ""
+        raise ValueError(f"Invalid GeoJSON{at}: {first['msg']}") from None
     if obj["type"] == "FeatureCollection":
-        return list(obj.get("features", []))
+        return list(obj["features"])
     if obj["type"] == "Feature":
         return [obj]
     return [{"type": "Feature", "geometry": obj, "properties": {}}]
