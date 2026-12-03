@@ -342,6 +342,10 @@ other raster encoders (PNG, JPEG) have no place for the names.
     type `spatial` gives `FeatureUnsupported`.
   - After `reduce_dimension(bands)`, the cube has no bands dimension
     (`dimension_labels(bands)` gives `DimensionNotAvailable`).
+  - `apply_dimension(dimension="t")` without `target_dimension`, with a
+    process that changes the number of values, gives `FeatureUnsupported`
+    (§6, decision 5). Before, it gave a `ValueError` (500), or wrong data
+    when the number of bands was the number of dates.
   - A GTiff with more than one date names its bands `<RFC 3339 date>_<band>`.
     Before, the date was `2024-01-01 00:00:00`, and a single-band slice gave
     the date only.
@@ -398,3 +402,8 @@ PR 2 closes the bug of §1.1. It needs only PR 1, not PR 3.
 4. **`rename_dimension` of `x`, `y` and `geometry` (§2.5).**
    `FeatureUnsupported` for now. Support can come later, after the encoders
    and the spatial processes read the names from the cube.
+5. **`apply_dimension` over `t` with another number of values (§3).** The
+   specification gives the integer labels `0`…`n-1` to `t`; the temporal
+   labels of a raster cube are dates. `FeatureUnsupported` for now, with a
+   hint to use `reduce_dimension` or `target_dimension`. The same number of
+   values keeps the dates. (Answered during PR 6.)
