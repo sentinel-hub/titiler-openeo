@@ -329,3 +329,90 @@ def test_result_endpoint_sends_a_file(app_with_auth, tmp_path):
         response.headers["content-disposition"] == 'attachment; filename="result.gpkg"'
     )
     assert len(pyogrio.raw.read(_ogr_file(response.content, "GPKG", tmp_path))[2]) == 1
+
+
+class TestReviewEdgeCases:
+    """Z coordinates, a `fid` property, null geometries, empty cubes."""
+
+    @pytest.mark.parametrize("fmt", OGR_FORMATS)
+    def test_z_coordinates_are_kept(self, fmt, tmp_path):
+        """A 3D point keeps its Z; a 2D point in the same layer too (Z 0 in FGB/SHP)."""
+        import shapely
+
+        cube = VectorCube.from_geojson(
+            {
+                "type": "FeatureCollection",
+                "features": [
+                    {
+                        "type": "Feature",
+                        "geometry": {"type": "Point", "coordinates": c},
+                        "properties": {"id": i},
+                    }
+                    for i, c in enumerate([[1.0, 2.0, 3.0], [4.0, 5.0]])
+                ],
+            }
+        )
+        meta, geometries, fields = _read_ogr(encode(cube, fmt).data, fmt, tmp_path)
+        assert meta["geometry_type"] == "Point Z"
+        z = {
+            int(fields["id"][i]): shapely.get_coordinates(
+                shapely.from_wkb(g), include_z=True
+            )[0][2]
+            for i, g in enumerate(geometries)
+        }
+        assert z[0] == 3.0
+        # GPKG keeps the 2D point 2D (Z is NaN); FlatGeobuf and Shapefile give it Z 0.
+        assert z[1] == 0.0 or np.isnan(z[1])
+
+    def test_geoparquet_z_geometry_types(self):
+        """GeoParquet 1.1 names a 3D type with the " Z" suffix."""
+        cube = VectorCube.from_geojson(
+            {"type": "Point", "coordinates": [1.0, 2.0, 3.0]}
+        )
+        _, geo = _read_parquet(encode(cube, "GeoParquet").data)
+        assert geo["columns"]["geometry"]["geometry_types"] == ["Point Z"]
+
+    def test_fid_property_in_gpkg(self, tmp_path):
+        """A property `fid`, repeated for each date, is a normal column."""
+        cube = VectorCube(
+            geometries=[SQUARE],
+            properties=[{"fid": 7, "geom": "x"}],
+            values=np.ma.masked_array([[1.0, 2.0]]),
+            dims=("geometry", "t"),
+            labels={"t": [D1, D2]},
+        )
+        meta, geometries, fields = _read_ogr(
+            encode(cube, "GPKG").data, "GPKG", tmp_path
+        )
+        assert len(geometries) == 2
+        assert list(fields["fid"]) == [7, 7]
+        assert list(fields["geom"]) == ["x", "x"]
+
+    def test_null_geometry_in_flatgeobuf(self, tmp_path):
+        """FlatGeobuf without a spatial index when a geometry is null."""
+        cube = VectorCube.from_geojson(
+            {
+                "type": "FeatureCollection",
+                "features": [
+                    {
+                        "type": "Feature",
+                        "geometry": {"type": "Point", "coordinates": [1, 2]},
+                        "properties": {"id": 1},
+                    },
+                    {"type": "Feature", "geometry": None, "properties": {"id": 2}},
+                ],
+            }
+        )
+        _, geometries, _ = _read_ogr(
+            encode(cube, "FlatGeobuf").data, "FlatGeobuf", tmp_path
+        )
+        assert len(geometries) == 2
+        assert sum(g is None for g in geometries) == 1
+
+    @pytest.mark.parametrize("fmt", ["GeoParquet", "CSV", *OGR_FORMATS])
+    def test_empty_cube(self, fmt):
+        """A fully masked raster gives an empty cube; it can be saved."""
+        mask = np.ones((1, 4, 4), bool)
+        empty = raster_to_vector(RasterStack.from_images({D1: _img(ZONES, mask=mask)}))
+        assert len(empty) == 0
+        assert encode(empty, fmt).data is not None

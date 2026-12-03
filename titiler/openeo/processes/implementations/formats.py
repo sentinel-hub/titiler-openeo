@@ -425,15 +425,43 @@ def _shapes(records: VectorRecords) -> numpy.ndarray:
     )
 
 
+def _geometry_type_name(geometry: Any) -> str:
+    """Return the type of a shapely geometry, with " Z" if it has Z coordinates.
+
+    shapely gives the same `geom_type` for 2D and 3D geometries; OGR and
+    GeoParquet 1.1 name a 3D type with the " Z" suffix.
+    """
+    import shapely
+
+    return geometry.geom_type + (" Z" if shapely.has_z(geometry) else "")
+
+
 def _ogr_geometry_type(geometries: Any) -> Tuple[str, bool]:
-    """Return the OGR geometry type of a layer, and whether to promote to multi."""
-    types = {g.geom_type for g in geometries if g is not None}
+    """Return the OGR geometry type of a layer, and whether to promote to multi.
+
+    The type has the " Z" suffix if one geometry has Z coordinates.
+    """
+    import shapely
+
+    present = [g for g in geometries if g is not None]
+    suffix = " Z" if any(shapely.has_z(g) for g in present) else ""
+    types = {g.geom_type for g in present}
     if len(types) == 1:
-        return types.pop(), False
+        return types.pop() + suffix, False
     bases = {t.removeprefix("Multi") for t in types}
     if len(bases) == 1:
-        return "Multi" + bases.pop(), True
+        return "Multi" + bases.pop() + suffix, True
     return "Unknown", False
+
+
+def _unique_column(name: str, columns: Any) -> str:
+    """Return `name`, or `name_1`, `name_2`... if a column has it (any case)."""
+    used = {column.lower() for column in columns}
+    candidate, n = name, 0
+    while candidate.lower() in used:
+        n += 1
+        candidate = f"{name}_{n}"
+    return candidate
 
 
 def _ogr_fields(
@@ -477,6 +505,10 @@ def _ogr_write(data: Any, target: Any, driver: str, layer: str, **kwargs: Any) -
     records = _as_vector_cube(data).to_records()
     geometries = _shapes(records)
     geometry_type, promote = _ogr_geometry_type(geometries)
+    if driver == "ESRI Shapefile" and all(g is None for g in geometries):
+        # No geometry (for example a fully masked raster): a Shapefile needs one
+        # geometry type, and with no feature any type is correct.
+        geometry_type = "Polygon"
     if driver == "ESRI Shapefile" and geometry_type == "Unknown":
         raise FormatUnsuitable(
             "Output format 'ESRI Shapefile' stores one geometry type only. "
@@ -485,6 +517,28 @@ def _ogr_write(data: Any, target: Any, driver: str, layer: str, **kwargs: Any) -
     names, arrays, masks = _ogr_fields(
         records, dates_as_text=driver == "ESRI Shapefile"
     )
+    layer_options: Dict[str, str] = {}
+    if driver == "GPKG":
+        # The key and geometry columns of a GeoPackage must not have the name of
+        # a property: a property `fid` with one row per date would break the
+        # unique key.
+        layer_options["FID"] = _unique_column("fid", names)
+        layer_options["GEOMETRY_NAME"] = _unique_column("geom", names)
+    if driver == "FlatGeobuf":
+        missing = [g is None or g.is_empty for g in geometries]
+        if any(missing):
+            # The spatial index of FlatGeobuf can't store null or empty geometries.
+            layer_options["SPATIAL_INDEX"] = "NO"
+        if geometry_type.endswith(" Z"):
+            # A FlatGeobuf "Z" layer refuses 2D geometries: give them Z = 0, as
+            # GDAL does for a Shapefile.
+            geometries = numpy.array(
+                [
+                    g if g is None or g.is_empty else shapely.force_3d(g)
+                    for g in geometries
+                ],
+                dtype=object,
+            )
     write(
         target,
         shapely.to_wkb(geometries),
@@ -496,6 +550,7 @@ def _ogr_write(data: Any, target: Any, driver: str, layer: str, **kwargs: Any) -
         geometry_type=geometry_type,
         promote_to_multi=promote,
         crs=records.crs.to_wkt(),
+        layer_options=layer_options or None,
         **kwargs,
     )
 
@@ -601,7 +656,7 @@ def _encode_geoparquet(data: Any, fmt: "OutputFormat", options: Dict) -> bytes:
         "columns": {
             _GEOMETRY_COLUMN: {
                 "encoding": "WKB",
-                "geometry_types": sorted({g.geom_type for g in present}),
+                "geometry_types": sorted({_geometry_type_name(g) for g in present}),
                 "crs": ProjCRS.from_user_input(records.crs.to_wkt()).to_json_dict(),
                 **(
                     {"bbox": [float(b) for b in shapely.total_bounds(present)]}
