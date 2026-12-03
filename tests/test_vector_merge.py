@@ -282,3 +282,94 @@ def test_process_graph_with_resolver():
     features = json.loads(run().data)["features"]
     assert len(features) == 1
     assert features[0]["properties"]["values"] == {"height": 25.0}
+
+
+# Review fixes: query memory, plain resolvers, enclosing parameters
+
+
+def test_geometry_match_queries_one_geometry_at_a_time(monkeypatch):
+    """Many equal geometries: one query per geometry, matched one to one."""
+    import shapely
+
+    sizes = []
+    real = shapely.STRtree
+
+    class Recording(real):
+        def query(self, geometry, *args, **kwargs):
+            sizes.append(1 if isinstance(geometry, shapely.Geometry) else len(geometry))
+            return super().query(geometry, *args, **kwargs)
+
+    monkeypatch.setattr(shapely, "STRtree", Recording)
+    cube = _cube([SQUARE] * 300, np.ones((300, 1, 1)))
+    result = merge(cube1=cube, cube2=cube, overlap_resolver=_add)
+    assert len(result) == 300
+    assert result.values.data.ravel().tolist() == [2.0] * 300
+    assert max(sizes) == 1
+
+
+def test_plain_python_resolvers_with_kwargs():
+    """Keyword-only x and y, and **kwargs: the call keeps keywords and context."""
+    seen = []
+
+    def keyword_only(*, x, y, context=None, **kwargs):
+        seen.append(context)
+        return x + y
+
+    def positional(x, y, context=None, **kwargs):
+        seen.append(context)
+        return x * y
+
+    cube1 = _cube([SQUARE], [[[2.0]]])
+    cube2 = _cube([SQUARE], [[[3.0]]])
+    first = merge(cube1=cube1, cube2=cube2, overlap_resolver=keyword_only, context="c1")
+    second = merge(cube1=cube1, cube2=cube2, overlap_resolver=positional, context="c2")
+    assert first.values.data.ravel().tolist() == [5.0]
+    assert second.values.data.ravel().tolist() == [6.0]
+    assert seen == ["c1", "c2"]
+
+
+def test_resolver_reads_an_enclosing_parameter():
+    """The resolver graph reads a parameter of the enclosing graph (UDP)."""
+
+    def collection(height):
+        return {
+            "type": "Feature",
+            "geometry": SQUARE,
+            "properties": {"height": height},
+        }
+
+    graph = {
+        "a": {
+            "process_id": "load_geojson",
+            "arguments": {"data": collection(10.0), "properties": ["height"]},
+        },
+        "b": {
+            "process_id": "load_geojson",
+            "arguments": {"data": collection(25.0), "properties": ["height"]},
+        },
+        "merged": {
+            "process_id": "merge_cubes",
+            "arguments": {
+                "cube1": {"from_node": "a"},
+                "cube2": {"from_node": "b"},
+                "overlap_resolver": {
+                    "process_graph": {
+                        "add": {
+                            "process_id": "add",
+                            "arguments": {
+                                "x": {"from_parameter": "x"},
+                                "y": {"from_parameter": "offset"},
+                            },
+                            "result": True,
+                        }
+                    }
+                },
+            },
+            "result": True,
+        },
+    }
+    run = OpenEOProcessGraph(pg_data={"process_graph": graph}).to_callable(
+        process_registry=process_registry
+    )
+    result = run(named_parameters={"offset": 100.0})
+    assert result.values.data.ravel().tolist() == [110.0]

@@ -746,3 +746,55 @@ def test_graph_resolver_gets_x_and_y_as_parameters():
     )
     result = run(named_parameters={"a": stack(1.0), "b": stack(5.0)})
     assert result[date].array.tolist() == [[[5.0, 5.0], [5.0, 5.0]]]
+
+
+def test_graph_resolver_reads_an_enclosing_parameter():
+    """Raster merge: the resolver graph reads a parameter of the enclosing graph."""
+    from datetime import datetime
+
+    import numpy as np
+    from openeo_pg_parser_networkx import OpenEOProcessGraph
+    from rasterio.crs import CRS
+    from rio_tiler.models import ImageData
+
+    from titiler.openeo.processes import process_registry
+    from titiler.openeo.processes.implementations.data_model import RasterStack
+
+    date = datetime(2023, 1, 5)
+    stack = RasterStack.from_images(
+        {
+            date: ImageData(
+                np.ma.ones((1, 2, 2)),
+                crs=CRS.from_epsg(4326),
+                bounds=(0, 0, 2, 2),
+                band_descriptions=["B04"],
+            )
+        }
+    )
+    graph = {
+        "merge": {
+            "process_id": "merge_cubes",
+            "arguments": {
+                "cube1": {"from_parameter": "a"},
+                "cube2": {"from_parameter": "a"},
+                "overlap_resolver": {
+                    "process_graph": {
+                        "add": {
+                            "process_id": "add",
+                            "arguments": {
+                                "x": {"from_parameter": "x"},
+                                "y": {"from_parameter": "offset"},
+                            },
+                            "result": True,
+                        }
+                    }
+                },
+            },
+            "result": True,
+        }
+    }
+    run = OpenEOProcessGraph(pg_data={"process_graph": graph}).to_callable(
+        process_registry=process_registry
+    )
+    result = run(named_parameters={"a": stack, "offset": 100.0})
+    assert result[date].array.tolist() == [[[101.0, 101.0], [101.0, 101.0]]]

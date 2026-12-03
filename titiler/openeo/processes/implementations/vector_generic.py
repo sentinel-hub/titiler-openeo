@@ -286,6 +286,10 @@ def _base_types(cube: VectorCube) -> Set[str]:
     }
 
 
+# Candidates tested together in `_match_geometries`.
+_MATCH_GROUP = 64
+
+
 def _match_geometries(
     geometries1: List[Optional[Dict[str, Any]]],
     geometries2: List[Optional[Dict[str, Any]]],
@@ -317,19 +321,23 @@ def _match_geometries(
     if not len(index1) or not len(index2):
         return matches
 
-    # Candidates by bounding box, then the exact test.
-    pairs = shapely.STRtree(shapes1).query(shapes2)
-    equal = shapely.equals(shapes2[pairs[0]], shapes1[pairs[1]])
-    pairs = pairs[:, equal]
-    pairs = pairs[:, numpy.lexsort((pairs[1], pairs[0]))]
-
-    used: Set[int] = set()
-    for i, j in zip(pairs[0].tolist(), pairs[1].tolist()):
-        first = int(index1[j])
-        target = int(index2[i])
-        if matches[target] is None and first not in used:
-            matches[target] = first
-            used.add(first)
+    # One query for each geometry: the bounding-box candidates of all the
+    # geometries at once can be the product of both sizes (many equal
+    # geometries). The unused candidates are tested in order, by small
+    # groups, up to the first equal one.
+    tree = shapely.STRtree(shapes1)
+    used = numpy.zeros(len(shapes1), dtype=bool)
+    for i, geometry in enumerate(shapes2):
+        candidates = numpy.sort(tree.query(geometry))
+        candidates = candidates[~used[candidates]]
+        for start in range(0, len(candidates), _MATCH_GROUP):
+            group = candidates[start : start + _MATCH_GROUP]
+            hits = group[shapely.equals(geometry, shapes1[group])]
+            if hits.size:
+                j = int(hits[0])
+                used[j] = True
+                matches[int(index2[i])] = int(index1[j])
+                break
     return matches
 
 
@@ -413,6 +421,7 @@ def merge_vector_cubes(
     cube2: VectorCube,
     overlap_resolver: Optional[Callable] = None,
     context: Optional[Any] = None,
+    named_parameters: Optional[Dict[str, Any]] = None,
 ) -> VectorCube:
     """Merge two vector data cubes (openEO merge_cubes).
 
@@ -501,7 +510,7 @@ def merge_vector_cubes(
         x = numpy.ma.MaskedArray(data1[overlap], mask=mask1[overlap])
         y = numpy.ma.MaskedArray(data2[overlap], mask=mask2[overlap])
         resolved = numpy.ma.asanyarray(
-            call_overlap_resolver(overlap_resolver, x, y, context)
+            call_overlap_resolver(overlap_resolver, x, y, context, named_parameters)
         )
         resolved = numpy.ma.MaskedArray(
             numpy.broadcast_to(resolved.data, x.shape),

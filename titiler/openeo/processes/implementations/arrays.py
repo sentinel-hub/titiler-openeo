@@ -537,6 +537,7 @@ def _merge_images_bands(
     img2: ImageData,
     overlap_resolver: Optional[Callable],
     context: Optional[Any] = None,
+    named_parameters: Optional[Dict[str, Any]] = None,
 ) -> ImageData:
     """Merge two ImageData objects along the band dimension.
 
@@ -563,7 +564,9 @@ def _merge_images_bands(
     def _resolve(x: numpy.ndarray, y: numpy.ndarray) -> numpy.ndarray:
         if overlap_resolver is None:
             raise OverlapResolverMissing()
-        return numpy.asanyarray(call_overlap_resolver(overlap_resolver, x, y, context))
+        return numpy.asanyarray(
+            call_overlap_resolver(overlap_resolver, x, y, context, named_parameters)
+        )
 
     def _image(array: numpy.ndarray, band_names: List[str]) -> ImageData:
         return ImageData(
@@ -629,6 +632,7 @@ def merge_cubes(
     cube2: Union[RasterStack, VectorCube],
     overlap_resolver: Optional[Callable] = None,
     context: Optional[Any] = None,
+    named_parameters: Optional[Dict[str, Any]] = None,
 ) -> Union[RasterStack, VectorCube]:
     """Merge two compatible data cubes.
 
@@ -670,7 +674,9 @@ def merge_cubes(
             "the vector data cube first."
         )
     if isinstance(cube1, VectorCube) and isinstance(cube2, VectorCube):
-        return merge_vector_cubes(cube1, cube2, overlap_resolver, context)
+        return merge_vector_cubes(
+            cube1, cube2, overlap_resolver, context, named_parameters
+        )
     assert isinstance(cube1, RasterStack) and isinstance(cube2, RasterStack)
 
     # Get reference spatial dimensions from cube1 metadata (avoids loading pixel data)
@@ -736,6 +742,7 @@ def merge_cubes(
                 _match_size(cube2[norm_to_key2[key]]),
                 resolver,
                 context,
+                named_parameters,
             )
 
     return RasterStack.from_images(merged_images)
