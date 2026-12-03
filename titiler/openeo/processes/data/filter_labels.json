@@ -1,7 +1,7 @@
 {
   "id": "filter_labels",
   "summary": "Filter dimension labels based on a condition",
-  "description": "Filters the dimension labels in the data cube for the given dimension. Only the dimension labels that match the specified condition are preserved, all other labels with their corresponding data get removed.\n\n**Back-end note:** the `t` and `bands` dimensions are supported. The condition is evaluated once on the array of all labels, so it must work element-wise. Temporal labels are compared as UTC date-times, for example with `gte`.",
+  "description": "Filters the dimension labels in the data cube for the given dimension. Only the dimension labels that match the specified condition are preserved, all other labels with their corresponding data get removed.\n\n**Back-end note:** the `t` and `bands` dimensions are supported. The condition is evaluated once on the array of all labels, so it must work element-wise. Temporal labels are compared as UTC date-times, for example with `gte`. No match is not an error: the dimension has no labels (an empty data cube for `t`, zero bands for `bands`). `save_result` of such a data cube gives `DataCubeEmpty`.",
   "categories": [
     "cubes",
     "filter"

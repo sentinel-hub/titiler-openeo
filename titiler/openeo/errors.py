@@ -594,3 +594,15 @@ class DimensionLabelCountMismatch(OpenEOException):
             code="DimensionLabelCountMismatch",
             status_code=status.HTTP_400_BAD_REQUEST,
         )
+
+
+class DataCubeEmpty(OpenEOException):
+    """`save_result` of a data cube without data (no slice, or zero bands)."""
+
+    def __init__(self, message: str) -> None:
+        """Initialize error with the message."""
+        super().__init__(
+            message=message,
+            code="DataCubeEmpty",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
