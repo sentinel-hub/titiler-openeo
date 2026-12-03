@@ -18,6 +18,7 @@ from titiler.openeo.processes.implementations.formats import (
     encode_result,
 )
 from titiler.openeo.processes.implementations.spatial import (
+    TargetDimensionExists,
     aggregate_spatial,
     mask_polygon,
 )
@@ -167,6 +168,43 @@ class TestAggregateSpatialCube:
         }
         assert cube.values.shape == (1, 2, 3)
         assert cube.crs == CRS.from_epsg(4326)
+
+    @pytest.mark.parametrize("name", ["t", "geometry"])
+    def test_target_dimension_exists(self, name):
+        """openEO TargetDimensionExists (400) for a name the cube already has."""
+        with pytest.raises(TargetDimensionExists) as error:
+            aggregate_spatial(
+                data=_stack(1.0),
+                geometries=SQUARE,
+                reducer=_mean,
+                target_dimension=name,
+            )
+        assert error.value.code == "TargetDimensionExists"
+        assert error.value.status_code == 400
+
+    def test_target_dimension_bands(self):
+        """`bands` is a dimension only when the cube has more than one band."""
+        two_bands = RasterStack.from_images(
+            {
+                D1: ImageData(
+                    np.ma.array(np.ones((2, 4, 4), np.float32)),
+                    band_descriptions=["B04", "B08"],
+                    crs=CRS.from_epsg(4326),
+                    bounds=(0, 0, 4, 4),
+                )
+            }
+        )
+        with pytest.raises(TargetDimensionExists, match="'bands'"):
+            aggregate_spatial(
+                data=two_bands,
+                geometries=SQUARE,
+                reducer=_mean,
+                target_dimension="bands",
+            )
+        one_band = aggregate_spatial(
+            data=_stack(1.0), geometries=SQUARE, reducer=_mean, target_dimension="bands"
+        )
+        assert one_band.dims == ("geometry", "t", "bands")
 
     def test_integer_result_stays_integer_in_json(self):
         """Each result keeps its type: a count is written as 4, not 4.0."""

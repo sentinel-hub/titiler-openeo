@@ -12,6 +12,7 @@ from rasterio.warp import calculate_default_transform
 from rasterio.warp import reproject as rio_reproject
 from rio_tiler.utils import resize_array
 
+from ...errors import OpenEOException
 from .callbacks import call_reducer, recompute_each_call
 from .data_model import ImageData, RasterStack, compute_cutline_mask
 from .vector_model import VectorCube
@@ -123,13 +124,19 @@ class IncompatibleDataCubes(Exception):
         super().__init__(message)
 
 
-class TargetDimensionExists(Exception):
-    """Exception raised when a target dimension already exists."""
+class TargetDimensionExists(OpenEOException):
+    """The target dimension name is already a dimension of the data cube."""
 
     def __init__(self, dimension: str):
+        """Initialize error with the name of the dimension."""
         self.dimension = dimension
         super().__init__(
-            f"A dimension with the specified target dimension name '{dimension}' already exists."
+            message=(
+                f"A dimension with the specified target dimension name "
+                f"'{dimension}' already exists."
+            ),
+            code="TargetDimensionExists",
+            status_code=400,
         )
 
 
@@ -292,6 +299,13 @@ def _vector_cube_from_results(
     """
     results = [result for _, _, by_date in kept for result in by_date.values()]
     extra_dims = _result_dims(results, target_dimension)
+    # The target dimension is the last one: its name must be new (for example
+    # not `bands` when the cube has more than one band).
+    if (
+        target_dimension is not None
+        and target_dimension in ("geometry", "t") + extra_dims[:-1]
+    ):
+        raise TargetDimensionExists(target_dimension)
     levels = _level_labels(results, len(extra_dims))
 
     dims = ("geometry", "t") + extra_dims
@@ -340,6 +354,11 @@ def aggregate_spatial(
         any date is left out.
 
     """
+    # Checked before the computation; `bands` is checked when the dimensions
+    # of the result are known.
+    if target_dimension in ("geometry", "t"):
+        raise TargetDimensionExists(target_dimension)
+
     features, properties = _process_geometries(geometries)
 
     # The reducer is invoked once per geometry, date and band; the executor only
