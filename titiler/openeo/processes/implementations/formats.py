@@ -16,6 +16,7 @@ import json
 import math
 import os
 import tempfile
+import warnings
 import zipfile
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
@@ -23,12 +24,15 @@ from functools import lru_cache
 from typing import Any, Callable, Dict, List, Literal, Mapping, Optional, Tuple
 
 import numpy
+from rasterio.errors import NotGeoreferencedWarning
+from rasterio.io import MemoryFile
 from rio_tiler.models import ImageData
 
 from ...errors import DataCubeEmpty, FormatUnsuitable, ProcessParameterInvalid
 from . import vector_io
 from .data_model import RasterStack
 from .dimensions import placeholder_band_names
+from .labels import output_label
 from .vector_model import VectorCube, VectorRecords
 
 DataKind = Literal["raster", "vector", "other"]
@@ -156,7 +160,7 @@ def _handle_raster_geotiff(data: Dict[datetime, ImageData]) -> ImageData:
     # Stack every band of every slice into one (bands, height, width) array:
     # the output has the bands of the first date, then the bands of the next one.
     arrays = []
-    band_names_list = []
+    band_names_list: List[str] = []
     for key, img in slices:
         # Preserve the native dtype and mask: GTiff is a DATA format. Casting to
         # uint8 here collapses float index/reflectance values (e.g. NDVI in
@@ -167,15 +171,14 @@ def _handle_raster_geotiff(data: Dict[datetime, ImageData]) -> ImageData:
             arr = arr[numpy.newaxis, ...]
         arrays.append(arr)
 
-        # A single-band slice is named by its date; the bands of a multi-band
-        # slice by date and band.
-        if arr.shape[0] == 1:
-            band_names_list.append(str(key))
+        # A band is named by its date (RFC 3339) and its band label; by its
+        # date only when the cube has no bands dimension (ADR 0016 §2.7).
+        date = output_label(key)
+        names = _band_descriptions(data, img)
+        if names:
+            band_names_list.extend(f"{date}_{name}" for name in names)
         else:
-            names = img.band_descriptions
-            if len(names) != arr.shape[0]:
-                names = placeholder_band_names(arr.shape[0])
-            band_names_list.extend(f"{key}_{name}" for name in names)
+            band_names_list.extend([date] * arr.shape[0])
 
     # Stack along band dimension
     stacked_array = numpy.ma.concatenate(arrays, axis=0)
@@ -239,6 +242,51 @@ def _as_image(data: Any, fmt: OutputFormat, multi_slice: bool = False) -> ImageD
     )
 
 
+def _band_descriptions(data: Any, image: ImageData) -> List[str]:
+    """Return the band labels of a slice of `data`, for the output.
+
+    The stack is the one source of the band names (ADR 0016 §2.2). A cube
+    without a bands dimension gives none.
+    """
+    if isinstance(data, RasterStack):
+        if not data.has_bands_dimension:
+            return []
+        return data.band_labels_for(image.count, image)
+    names = list(image.band_descriptions or [])
+    return names if len(names) == image.count else placeholder_band_names(image.count)
+
+
+def _write_geotiff(image: ImageData, descriptions: List[str], **profile: Any) -> bytes:
+    """Write an image as GeoTIFF, with its band descriptions (ADR 0016 §2.7).
+
+    As `ImageData.render(img_format="GTIFF", add_mask=False)`, which cannot
+    write band descriptions. `profile` holds `nodata` and the creation options.
+    """
+    array = image.array.data if numpy.ma.isMaskedArray(image.array) else image.array
+    if array.ndim == 2:
+        array = array[numpy.newaxis, ...]
+    count, height, width = array.shape
+    options: Dict[str, Any] = {
+        "driver": "GTiff",
+        "dtype": array.dtype,
+        "count": count,
+        "height": height,
+        "width": width,
+        "transform": image.transform,
+    }
+    if image.crs:
+        options["crs"] = image.crs
+    options.update(profile)
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", category=NotGeoreferencedWarning)
+        with MemoryFile() as memfile:
+            with memfile.open(**options) as dst:
+                dst.write(array)
+                for index, name in enumerate(descriptions[:count], start=1):
+                    dst.set_band_description(index, str(name))
+            return memfile.read()
+
+
 def _require_bands(image: ImageData) -> ImageData:
     """Return the image, or DataCubeEmpty if it has zero bands."""
     if image.count == 0:
@@ -258,6 +306,10 @@ def _encode_geotiff(data: Any, fmt: OutputFormat, options: Dict) -> bytes:
     round-trips as analysis-ready raster data. See issue #296.
     """
     image_data = _as_image(data, fmt, multi_slice=True)
+    if isinstance(data, RasterStack) and len(data) > 1:
+        descriptions = list(image_data.band_descriptions or [])  # date_band
+    else:
+        descriptions = _band_descriptions(data, image_data)
     opts = dict(options)
     arr = image_data.array
     nodata = opts.pop("nodata", None)
@@ -285,12 +337,12 @@ def _encode_geotiff(data: Any, fmt: OutputFormat, options: Dict) -> bytes:
             metadata=image_data.metadata,
         )
 
-    render_kwargs: Dict[str, Any] = {"add_mask": False}
+    profile: Dict[str, Any] = {}
     if nodata is not None:
-        render_kwargs["nodata"] = nodata
-    render_kwargs.update(opts)
+        profile["nodata"] = nodata
+    profile.update(opts)
 
-    return image_data.render(img_format="GTIFF", **render_kwargs)
+    return _write_geotiff(image_data, descriptions, **profile)
 
 
 def _encode_image(data: Any, fmt: OutputFormat, options: Dict) -> bytes:
@@ -741,7 +793,7 @@ OUTPUT_FORMATS: Tuple[OutputFormat, ...] = (
     OutputFormat(
         name="GTiff",
         title="GeoTIFF",
-        description="GeoTIFF is a public domain metadata standard which allows georeferencing information to be embedded within a TIFF file. The potential additional information includes map projection, coordinate systems, ellipsoids, datums, and everything else necessary to establish the exact spatial reference for the file.",
+        description="GeoTIFF is a public domain metadata standard which allows georeferencing information to be embedded within a TIFF file. The potential additional information includes map projection, coordinate systems, ellipsoids, datums, and everything else necessary to establish the exact spatial reference for the file. The band descriptions are the band labels of the data cube. A data cube with more than one date is written as one band for each date and band, with the description `<date>_<band>` (or `<date>` for a data cube without a bands dimension).",
         media_type="image/tiff",
         encoders={"raster": _encode_geotiff},
         aliases=("tiff",),
