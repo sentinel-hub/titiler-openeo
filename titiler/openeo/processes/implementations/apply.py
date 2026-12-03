@@ -42,12 +42,14 @@ KEY REQUIREMENTS:
 (bands moved to the front, broadcasting across time) for exactly this reason.
 """
 
-from typing import Any, Callable, Dict, List, Optional, Sequence, Union
+import math
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 import morecantile
 import numpy
 from openeo_pg_parser_networkx.pg_schema import BoundingBox
 from rasterio.enums import MergeAlg
+from rasterio.features import bounds as geometry_bounds
 from rasterio.features import rasterize
 
 from ...errors import GeometriesOverlap, ProcessParameterInvalid
@@ -58,7 +60,6 @@ from .geometry_grid import (
     as_vector_cube,
     geometries_on_grid,
     grid_transform,
-    pixel_window,
     stack_grid,
     window_bounds,
 )
@@ -551,11 +552,40 @@ def xyz_to_tileinfo(
 _MERGE_ADD = MergeAlg.add
 
 
-def _polygon_index(cube: VectorCube, grid: Any) -> numpy.ndarray:
-    """Return, for each pixel, the number (1, 2...) of the polygon that covers it.
+def _polygon_window(
+    geometry: Dict[str, Any], grid: Any
+) -> Optional[Tuple[slice, slice]]:
+    """Return the grid-aligned pixel window of the bounds of a polygon.
 
-    0 is no polygon. A polygon covers a pixel if the pixel center is in the
-    polygon. Empty geometries are ignored.
+    openEO apply_polygon: a sub data cube covers "the smallest possible
+    grid-aligned extent of the corresponding polygon". None if the polygon is
+    outside the grid.
+    """
+    width, height, _, _ = grid
+    minx, miny, maxx, maxy = geometry_bounds(geometry)
+    inverse = ~grid_transform(grid)
+    col0, row0 = inverse * (minx, maxy)
+    col1, row1 = inverse * (maxx, miny)
+    rows = slice(
+        max(math.floor(min(row0, row1)), 0), min(math.ceil(max(row0, row1)), height)
+    )
+    cols = slice(
+        max(math.floor(min(col0, col1)), 0), min(math.ceil(max(col0, col1)), width)
+    )
+    if rows.stop <= rows.start or cols.stop <= cols.start:
+        return None
+    return rows, cols
+
+
+def _polygon_index(
+    cube: VectorCube, grid: Any
+) -> Tuple[numpy.ndarray, List[Tuple[int, Tuple[slice, slice]]]]:
+    """Return the polygon number of each pixel, and the window of each polygon.
+
+    The number of a pixel is the number (1, 2...) of the polygon that covers
+    it, 0 for no polygon. A polygon covers a pixel if the pixel center is in
+    the polygon. Empty geometries are ignored, and so are polygons outside the
+    grid.
 
     Raises:
         ProcessParameterInvalid: For a geometry that is not a polygon, or no
@@ -587,7 +617,12 @@ def _polygon_index(cube: VectorCube, grid: Any) -> numpy.ndarray:
             "pixels. Geometries are not allowed to overlap to avoid that pixel "
             "values are processed multiple times."
         )
-    return rasterize(shapes, **options)
+    windows = [
+        (number, window)
+        for geometry, number in shapes
+        if (window := _polygon_window(geometry, grid)) is not None
+    ]
+    return rasterize(shapes, **options), windows
 
 
 def _sub_cube(
@@ -634,10 +669,12 @@ def apply_polygon(
     """Apply a process to the pixels of each polygon (openEO apply_polygon).
 
     For each polygon, the pixels whose center is in the polygon make a sub
-    data cube. It covers the smallest window that holds the polygon pixels;
-    the other pixels of the window get `mask_value`. The process is called
-    once for each polygon, and its result is written back. Pixels outside
-    all polygons get `mask_value`.
+    data cube. It covers the grid-aligned window of the polygon bounds; the
+    other pixels of the window get `mask_value`. The process is called once
+    for each polygon that contains a pixel center, and its result is written
+    back. Pixels outside all polygons get `mask_value`. The result keeps the
+    dates and band names of the input: the process can rename its own labels,
+    but not those of the result.
 
     Args:
         data: A raster data cube.
@@ -664,25 +701,28 @@ def apply_polygon(
             "as mask_value, not a string."
         )
     cube = as_vector_cube(geometries, "apply_polygon")
-    keys = list(data.keys())
-    if not keys:
+    # `items()` leaves out the slices whose read failed (TileOutsideBounds).
+    items = list(data.items())
+    if not items:
         return data
+    keys = [key for key, _ in items]
+    images = [image for _, image in items]
     grid = stack_grid(data, "apply_polygon")
     width, height, bounds, crs = grid
-    index = _polygon_index(cube, grid)
-    images = [data[key] for key in keys]
+    index, windows = _polygon_index(cube, grid)
     count = images[0].count
 
     # The process is called once for each polygon, with other data: the
     # executor must not return the result of the first call (see callbacks.py).
     callback = recompute_each_call(process)
     results = []
-    for number in numpy.unique(index[index > 0]).tolist():
-        pixels = index == number
-        window = pixel_window(pixels)
-        assert window is not None
+    for number, window in windows:
         rows, cols = window
-        inside = pixels[rows, cols]
+        # Only the window is compared: a small array, not a view of the grid.
+        inside = index[rows, cols] == number
+        if not inside.any():
+            # No pixel center in the polygon: nothing to write back.
+            continue
         sub = _sub_cube(
             images, keys, window, inside, window_bounds(grid, window), mask_value
         )
@@ -708,32 +748,24 @@ def apply_polygon(
                 f"pixels as its input (shape {expected}), got "
                 f"{arrays[0].shape}."
             )
-        results.append(
-            (
-                window,
-                inside,
-                list(result.keys()),
-                result.first.band_descriptions,
-                arrays,
-            )
-        )
+        results.append((window, inside, arrays))
 
     # The result: mask_value everywhere, then the pixels of each polygon.
-    dtypes = [array.dtype for *_, arrays in results for array in arrays] or [
+    dtypes = [array.dtype for _, _, arrays in results for array in arrays] or [
         images[0].array.dtype
     ]
     if mask_value is not None:
         dtypes.append(numpy.asarray(mask_value).dtype)
     dtype = numpy.result_type(*dtypes)
-    out_keys = results[0][2] if results else keys
-    band_names = (results[0][3] if results else None) or images[0].band_descriptions
+    # The labels of the input: the dates and the band names.
+    band_names = images[0].band_descriptions
     out: Dict[Any, ImageData] = {}
-    for d, key in enumerate(out_keys):
+    for d, key in enumerate(keys):
         out_data = numpy.full(
             (count, height, width), 0 if mask_value is None else mask_value, dtype=dtype
         )
         out_mask = numpy.full((count, height, width), mask_value is None)
-        for (rows, cols), inside, _, _, arrays in results:
+        for (rows, cols), inside, arrays in results:
             region_data = out_data[:, rows, cols]
             region_mask = out_mask[:, rows, cols]
             region_data[:, inside] = arrays[d].data[:, inside]

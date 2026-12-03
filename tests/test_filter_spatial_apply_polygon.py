@@ -361,3 +361,75 @@ def test_apply_polygon_polygon_without_pixel():
     )
     assert calls == []
     assert (result[D1].array == -1).all()
+
+
+# Review fixes: skipped slices, polygon windows, input labels
+
+
+def test_apply_polygon_skips_a_failed_date():
+    """A lazy date whose read fails is left out, the others are processed."""
+    from rio_tiler.errors import TileOutsideBounds
+
+    def outside():
+        raise TileOutsideBounds("no data for this date")
+
+    image = _stack()[D1]
+    stack = RasterStack(
+        tasks=[(lambda: image, {"datetime": D1}), (outside, {"datetime": D2})],
+        timestamp_fn=lambda asset: asset["datetime"],
+        width=4,
+        height=4,
+        bounds=BOUNDS,
+        dst_crs=UTM,
+    )
+    result = apply_polygon(
+        data=stack, geometries=_cube(_box(0, 0, 2, 2)), process=_times(10)
+    )
+    assert list(result.keys()) == [D1]
+    assert result[D1].array[0, 0, 0] == 0.0
+    assert result[D1].array[0, 1, 1] == 50.0
+
+
+def test_apply_polygon_window_is_the_polygon_extent():
+    """The sub data cube covers the bounds of the polygon, not only its pixel centers."""
+    # In pixels: (0, 0), (4, 0), (0, 1.1). The pixel centers inside are in
+    # 2 x 1 pixels, but the polygon spans 4 x 2 pixels.
+    triangle = {
+        "type": "Polygon",
+        "coordinates": [
+            [
+                [BOUNDS[0], BOUNDS[3]],
+                [BOUNDS[0] + 40, BOUNDS[3]],
+                [BOUNDS[0], BOUNDS[3] - 11],
+                [BOUNDS[0], BOUNDS[3]],
+            ]
+        ],
+    }
+    sizes = []
+
+    def process(data, positional_parameters=None, named_parameters=None):
+        sizes.append((data.width, data.height, int(data.first.array.count())))
+        return data
+
+    apply_polygon(data=_stack(), geometries=_cube(triangle), process=process)
+    assert sizes == [(4, 2, 2)]
+
+
+def test_apply_polygon_keeps_the_input_labels():
+    """The process may rename its labels; the result keeps those of the input."""
+
+    def rename(data, positional_parameters=None, named_parameters=None):
+        renamed = {
+            datetime(2000, 1, 1): ImageData(
+                img.array * 2, crs=img.crs, bounds=img.bounds, band_descriptions=["X"]
+            )
+            for img in data.values()
+        }
+        return RasterStack.from_images(renamed)
+
+    result = apply_polygon(
+        data=_stack(), geometries=_cube(_box(0, 0, 2, 2)), process=rename
+    )
+    assert list(result.keys()) == [D1]
+    assert result[D1].band_descriptions == ["B04"]
+    assert result[D1].array[0, 1, 1] == 10.0

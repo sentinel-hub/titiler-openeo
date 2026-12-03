@@ -379,9 +379,7 @@ def test_target_without_grid_metadata_reads_the_first_image():
 def test_empty_target():
     """A target without data has no grid."""
     target = RasterStack(tasks=[], timestamp_fn=lambda asset: asset["datetime"])
-    with pytest.raises(
-        ProcessParameterInvalid, match="target raster data cube has no data"
-    ):
+    with pytest.raises(ProcessParameterInvalid, match="raster data cube has no data"):
         vector_to_raster(_cube([1, 2]), target)
 
 
