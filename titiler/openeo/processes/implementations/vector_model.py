@@ -10,9 +10,22 @@ import itertools
 import json
 from dataclasses import dataclass, field
 from datetime import date
-from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
+from typing import (
+    Annotated,
+    Any,
+    Dict,
+    Iterable,
+    Iterator,
+    List,
+    Optional,
+    Tuple,
+    Union,
+)
 
 import numpy
+from geojson_pydantic import Feature, FeatureCollection
+from geojson_pydantic.geometries import Geometry
+from pydantic import Field, TypeAdapter, ValidationError
 from rasterio.crs import CRS
 from rasterio.warp import transform_geom
 from rio_tiler.constants import WGS84_CRS
@@ -24,68 +37,47 @@ TEMPORAL_DIMENSION = "t"
 _SCALARS = (str, int, float, bool, date)
 
 
-_GEOJSON_GEOMETRY_TYPES = (
-    "Point",
-    "MultiPoint",
-    "LineString",
-    "MultiLineString",
-    "Polygon",
-    "MultiPolygon",
-    "GeometryCollection",
+# GeoJSON (RFC 7946), with the `type` member as discriminator: an error
+# names the type that was given, not every type of the union.
+_GEOJSON: TypeAdapter[Any] = TypeAdapter(
+    Annotated[Union[FeatureCollection, Feature, Geometry], Field(discriminator="type")]
 )
 
 
-def _check_geometry(geometry: Any, where: str) -> None:
-    """Raise ValueError if `geometry` is not null or a GeoJSON geometry object."""
-    if geometry is None:
-        return
-    kind = geometry.get("type") if isinstance(geometry, dict) else None
-    if kind not in _GEOJSON_GEOMETRY_TYPES:
-        raise ValueError(f"Invalid GeoJSON: {where} is not a geometry object")
-    if kind == "GeometryCollection":
-        parts = geometry.get("geometries")
-        if not isinstance(parts, list) or any(part is None for part in parts):
-            raise ValueError(
-                f"Invalid GeoJSON: the GeometryCollection {where} needs a list "
-                "of geometries"
-            )
-        for part in parts:
-            _check_geometry(part, where)
-    elif not isinstance(geometry.get("coordinates"), list):
-        raise ValueError(f"Invalid GeoJSON: the {kind} {where} has no coordinates")
+def _with_properties(feature: Any) -> Any:
+    """Return the feature with `"properties": null` if it has no such member.
 
-
-def _check_feature(feature: Any, where: str) -> None:
-    """Raise ValueError if `feature` is not a GeoJSON Feature object."""
-    if not isinstance(feature, dict) or feature.get("type") != "Feature":
-        raise ValueError(f"Invalid GeoJSON: {where} is not a Feature")
-    if not isinstance(feature.get("properties") or {}, dict):
-        raise ValueError(
-            f"Invalid GeoJSON: the properties of {where} are not an object"
-        )
-    _check_geometry(feature.get("geometry"), f"of {where}")
+    RFC 7946 requires the member, but hand-written GeoJSON often leaves it out.
+    """
+    if isinstance(feature, dict) and "properties" not in feature:
+        return {**feature, "properties": None}
+    return feature
 
 
 def _normalize_features(obj: Any) -> List[Dict[str, Any]]:
     """Return the features of a GeoJSON FeatureCollection, Feature or Geometry.
 
     Raises:
-        ValueError: If the object is not valid GeoJSON (structure only).
+        ValueError: If the object is not valid GeoJSON (geojson-pydantic).
 
     """
     if not isinstance(obj, dict) or "type" not in obj:
         raise ValueError("Invalid GeoJSON format")
+    if obj["type"] == "FeatureCollection" and isinstance(obj.get("features"), list):
+        obj = {**obj, "features": [_with_properties(f) for f in obj["features"]]}
+    elif obj["type"] == "Feature":
+        obj = _with_properties(obj)
+    try:
+        _GEOJSON.validate_python(obj)
+    except ValidationError as error:
+        first = error.errors()[0]
+        where = ".".join(str(part) for part in first["loc"])
+        at = f" at {where}" if where else ""
+        raise ValueError(f"Invalid GeoJSON{at}: {first['msg']}") from None
     if obj["type"] == "FeatureCollection":
-        features = obj.get("features", [])
-        if not isinstance(features, list):
-            raise ValueError("Invalid GeoJSON: `features` is not a list")
-        for i, feature in enumerate(features):
-            _check_feature(feature, f"feature {i}")
-        return list(features)
+        return list(obj["features"])
     if obj["type"] == "Feature":
-        _check_feature(obj, "the feature")
         return [obj]
-    _check_geometry(obj, "the object")
     return [{"type": "Feature", "geometry": obj, "properties": {}}]
 
 

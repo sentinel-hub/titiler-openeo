@@ -429,17 +429,21 @@ def test_load_geojson_geometry_and_feature():
         ),
         (FEATURES, ["a", "arr"], "each value must be a scalar"),
         (FEATURES, ["a", "a"], "unique"),
-        ({"type": "FeatureCollection", "features": [None]}, None, "not a Feature"),
-        ({"type": "Point"}, None, "has no coordinates"),
+        (
+            {"type": "FeatureCollection", "features": [None]},
+            None,
+            "at FeatureCollection.features.0",
+        ),
+        ({"type": "Point"}, None, "at Point.coordinates"),
         (
             {"type": "Feature", "geometry": "POINT (1 2)", "properties": {}},
             None,
-            "not a geometry object",
+            "at Feature.geometry",
         ),
         (
             {"type": "Feature", "geometry": None, "properties": [1]},
             None,
-            "properties .* are not an object",
+            "at Feature.properties",
         ),
     ],
 )
@@ -627,5 +631,18 @@ def test_load_url_invalid_geojson_structure(server):
         "null_feature.geojson",
         json.dumps({"type": "FeatureCollection", "features": [None]}).encode(),
     )
-    with pytest.raises(FormatUnsuitable, match="not a Feature"):
+    with pytest.raises(FormatUnsuitable, match="at FeatureCollection.features.0"):
         load_url(url, "GeoJSON")
+
+
+def test_load_geojson_feature_without_properties():
+    """RFC 7946 requires `properties`, but a Feature without it is accepted."""
+    point = {"type": "Point", "coordinates": [1, 2]}
+    cube = load_geojson(
+        {
+            "type": "FeatureCollection",
+            "features": [{"type": "Feature", "geometry": point}],
+        }
+    )
+    assert cube.properties == [{}]
+    assert load_geojson({"type": "Feature", "geometry": point}).geometries == [point]
