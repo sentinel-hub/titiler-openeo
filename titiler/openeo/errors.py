@@ -411,6 +411,7 @@ class DimensionNotAvailable(OpenEOException):
 
     def __init__(self, dimension: str):
         """Initialize error with the name of the dimension."""
+        self.dimension = dimension
         super().__init__(
             message=f"A dimension with the name '{dimension}' does not exist.",
             code="DimensionNotAvailable",

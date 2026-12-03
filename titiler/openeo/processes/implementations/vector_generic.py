@@ -26,17 +26,13 @@ from ...errors import (
 )
 from ...settings import ProcessingSettings
 from .callbacks import call_overlap_resolver, call_reducer
+from .dimensions import canonical_dimension
 from .vector_model import (
     GEOMETRY_DIMENSION,
     TEMPORAL_DIMENSION,
     VectorCube,
     is_empty_geometry,
 )
-
-# The other names of the `t` and `bands` dimensions, as for raster data cubes.
-TEMPORAL_ALIASES = ("t", "temporal", "time")
-SPECTRAL_ALIASES = ("bands", "spectral")
-BANDS_DIMENSION = "bands"
 
 
 def vector_dimension(
@@ -60,11 +56,7 @@ def vector_dimension(
     """
     name = dimension
     if name not in cube.dims:
-        lower = dimension.lower()
-        if lower in TEMPORAL_ALIASES:
-            name = TEMPORAL_DIMENSION
-        elif lower in SPECTRAL_ALIASES:
-            name = BANDS_DIMENSION
+        name = canonical_dimension(dimension) or dimension
         if name not in cube.dims:
             raise DimensionNotAvailable(dimension)
     if name == GEOMETRY_DIMENSION and not geometry:
