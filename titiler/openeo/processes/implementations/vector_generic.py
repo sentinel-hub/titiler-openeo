@@ -224,7 +224,7 @@ def filter_vector_bbox(
     try:
         import shapely
         from shapely.geometry import shape
-    except ImportError:  # pragma: no cover - the Docker image has the extra
+    except ImportError:
         shapely = None
     if shapely is not None:
         geometries = cube._geometries_in(crs)

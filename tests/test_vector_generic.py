@@ -484,3 +484,46 @@ def test_filter_bbox_is_ogc_within():
     extent = {"west": 2.5, "south": 49.5, "east": 4.0, "north": 51.0}
     result = _run("filter_bbox", cube, extent=extent)
     assert [p["id"] for p in result.properties] == [2]
+
+
+def test_filter_bbox_without_shapely(monkeypatch):
+    """Without shapely: the bounds test, which also keeps boundary-only geometries."""
+    import sys
+
+    cube = VectorCube(
+        geometries=[
+            {"type": "Point", "coordinates": [2.5, 49.5]},
+            {"type": "LineString", "coordinates": [[2.5, 49.6], [2.5, 50.0]]},
+            {
+                "type": "Polygon",
+                "coordinates": [[[2.5, 49.5], [3.0, 49.5], [3.0, 50.0], [2.5, 49.5]]],
+            },
+            {"type": "Point", "coordinates": [5.0, 49.6]},
+            None,
+            {"type": "Polygon", "coordinates": []},
+            {
+                "type": "GeometryCollection",
+                "geometries": [
+                    {"type": "Point", "coordinates": [3.0, 50.0]},
+                    {"type": "Point", "coordinates": [3.5, 50.5]},
+                ],
+            },
+        ],
+        properties=[{"id": i} for i in range(7)],
+    )
+    extent = {"west": 2.5, "south": 49.5, "east": 4.0, "north": 51.0}
+    monkeypatch.setitem(sys.modules, "shapely", None)
+    result = _run("filter_bbox", cube, extent=extent)
+    assert [p["id"] for p in result.properties] == [0, 1, 2, 6]
+
+
+def test_apply_result_is_broadcast():
+    """One value for the whole cube is repeated; another shape is refused."""
+    apply = PROCESSES["apply"].implementation
+    result = apply(data=_stats_cube(), process=lambda x, **kwargs: np.float64(7))
+    assert result.values.tolist() == [
+        [[7.0, 7.0], [7.0, 7.0]],
+        [[7.0, 7.0], [7.0, 7.0]],
+    ]
+    with pytest.raises(ProcessParameterInvalid, match=r"one value for each value"):
+        apply(data=_stats_cube(), process=lambda x, **kwargs: np.ones(3))
