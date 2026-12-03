@@ -131,17 +131,21 @@ A new module `processes/implementations/dimensions.py` holds:
 
 - The canonical names: `x`, `y`, `t`, `bands`, `geometry`.
 - The aliases: `temporal` and `time` for the temporal dimension, `spectral`
-  for the bands dimension. The match is on the dimension **type**, so an
-  alias also works after `rename_dimension`.
-- `resolve_dimension(cube, name, process) -> str`: the name of the dimension
-  in the cube, or `DimensionNotAvailable`. It replaces the checks in each
-  process and `vector_generic.vector_dimension`.
+  for the bands dimension. `is_temporal_dimension`, `is_bands_dimension`,
+  `canonical_dimension` and `require_temporal_dimension` replace the alias
+  lists of each process.
 - `placeholder_band_names(n) -> ["b1", ..., "bn"]`: the rio-tiler form, used
   everywhere. `band{i}` in `rename_labels` goes.
+- With the cube interface of §2.2: `resolve_dimension(cube, name, process)
+  -> str`, the name of the dimension in the cube, or `DimensionNotAvailable`.
+  It replaces the remaining checks and `vector_generic.vector_dimension`. The
+  alias match is then on the dimension **type**, so an alias also works after
+  `rename_dimension`.
 
 `DimensionNotAvailable` is the class in `errors.py` (code
 `DimensionNotAvailable`, status 400). The two plain classes in `reduce.py`
-and `apply.py` go.
+and `apply.py` go. `filter.py` imported the class of `reduce.py`, so
+`filter_temporal` and `filter_labels` also gave a 500 for a wrong dimension.
 
 ### 2.2 The cube gives its dimensions and labels
 
@@ -280,22 +284,22 @@ The other raster encoders (PNG, JPEG) have no place for them.
 
 Stacked PRs, each with the full test suite green:
 
-1. **Shared helpers** (§2.1): `dimensions.py`, one `DimensionNotAvailable`,
-   `placeholder_band_names`. No feature change; the error status changes
-   from 500 to 400.
+1. **This ADR and the shared helpers** (§2.1, without `resolve_dimension`):
+   `dimensions.py`, one `DimensionNotAvailable`, `placeholder_band_names`.
+   No feature change; the error status changes from 500 to 400.
 2. **Labeled callbacks** (§2.4): `_dimension_labels` from `reduce_dimension`
    and `apply_dimension` on both cube kinds; `array_element(label)`,
    `array_labels`, `array_find_label`. Tests with process graphs for
    `label="B08"` in a `bands` reducer and `label=<date>` in a `t` reducer.
 3. **Cube interface and temporal form** (§2.2, §2.3): `dimension_names`,
-   `dimension_labels`, the temporal flag, the sentinel removed.
+   `dimension_labels`, `resolve_dimension`, the temporal flag, the sentinel
+   removed.
 4. **Dimension processes** (§2.5): `dimension_labels`, `drop_dimension`,
    `rename_dimension`, `add_dimension` on the model.
 5. **Filters** (§2.6).
 6. **Band names, one source, and GTiff** (§2.2, §2.7).
 
-PR 2 closes the bug of §1.1 and does not need PR 3. It can ship first if the
-review of this ADR is long.
+PR 2 closes the bug of §1.1. It needs only PR 1, not PR 3.
 
 ---
 
