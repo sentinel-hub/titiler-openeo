@@ -358,3 +358,68 @@ def test_process_graph_load_geojson_to_gtiff():
         assert dataset.crs == UTM
         assert tuple(dataset.bounds) == BOUNDS
         assert dataset.read(1, masked=True).tolist() == [[3, 3, None, None]] * 4
+
+
+# Edge cases (coverage of vector_to_raster)
+
+
+def test_target_without_grid_metadata_reads_the_first_image():
+    """A target stack without width/height metadata: the grid of its first image."""
+    image = ImageData(np.ma.zeros((1, 4, 4)), crs=UTM, bounds=BOUNDS)
+    target = RasterStack(
+        tasks=[(lambda: image, {"datetime": D1})],
+        timestamp_fn=lambda asset: asset["datetime"],
+    )
+    assert target.width is None
+    result = vector_to_raster(_cube([1, 2]), target)[REDUCED_TEMPORAL_SENTINEL]
+    assert (result.width, result.height) == (4, 4)
+    assert tuple(result.bounds) == BOUNDS
+
+
+def test_empty_target():
+    """A target without data has no grid."""
+    target = RasterStack(tasks=[], timestamp_fn=lambda asset: asset["datetime"])
+    with pytest.raises(
+        ProcessParameterInvalid, match="target raster data cube has no data"
+    ):
+        vector_to_raster(_cube([1, 2]), target)
+
+
+def test_boolean_values_become_uint8():
+    """Boolean values give a uint8 raster (1 and 0)."""
+    cube = VectorCube(
+        geometries=[_box(0, 0, 1, 1), _box(1, 0, 2, 1)],
+        crs=UTM,
+        values=np.ma.masked_array(np.array([True, False])),
+    )
+    image = vector_to_raster(cube, _target())[REDUCED_TEMPORAL_SENTINEL]
+    assert image.array.dtype == np.uint8
+    assert image.array[0, 0, :2].tolist() == [1, 0]
+
+
+def test_date_labels():
+    """A `datetime.date` label is a date at midnight."""
+    from datetime import date
+
+    cube = _cube([[1], [2]], dims=("geometry", "t"), labels={"t": [date(2023, 1, 5)]})
+    assert list(vector_to_raster(cube, _target()).keys()) == [D1]
+
+
+def test_label_that_is_not_a_date():
+    """A `t` label that is neither a date nor text is refused."""
+    cube = _cube([[1], [2]], dims=("geometry", "t"), labels={"t": [5]})
+    with pytest.raises(ProcessParameterInvalid, match="label 5 .* is not a date"):
+        vector_to_raster(cube, _target())
+
+
+def test_dimension_without_labels():
+    """A dimension without labels would give an empty raster."""
+    cube = VectorCube(
+        geometries=[_box(0, 0, 1, 1)],
+        crs=UTM,
+        values=np.ma.masked_all((1, 0)),
+        dims=("geometry", "bands"),
+        labels={"bands": []},
+    )
+    with pytest.raises(ProcessParameterInvalid, match="dimension without labels"):
+        vector_to_raster(cube, _target())
