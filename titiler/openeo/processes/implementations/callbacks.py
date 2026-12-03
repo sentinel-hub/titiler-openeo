@@ -72,6 +72,61 @@ def _accepts_named_parameters(callback: Callable) -> bool:
     )
 
 
+def _plain_resolver_parameters(resolver: Callable) -> Optional[Dict[str, Any]]:
+    """Return the parameters of a plain Python resolver, or None for a graph callback.
+
+    A plain resolver has its own ``x`` and ``y`` parameters. A callback graph
+    has neither: it reads them from ``named_parameters``.
+    """
+    try:
+        parameters = inspect.signature(resolver).parameters
+    except (TypeError, ValueError):
+        return None
+    if "x" in parameters and "y" in parameters:
+        return dict(parameters)
+    return None
+
+
+def call_overlap_resolver(
+    resolver: Callable,
+    x: Any,
+    y: Any,
+    context: Optional[Any] = None,
+    named_parameters: Optional[Dict[str, Any]] = None,
+) -> Any:
+    """Call an overlap resolver of ``merge_cubes`` with ``x``, ``y`` and ``context``.
+
+    A callback graph resolves ``{"from_parameter": "x"}`` from
+    ``named_parameters`` (as ``apply`` does), not from keyword arguments: a
+    keyword ``x`` goes to the callback process itself, so only a process with
+    parameters named ``x`` and ``y`` (``add``) worked, and ``max(data=[x, y])``
+    failed. The enclosing ``named_parameters`` (for example a parameter of a
+    UDP) are forwarded, with ``x``, ``y`` and ``context`` on top.
+
+    A plain Python resolver, with its own ``x`` and ``y`` parameters, gets
+    keyword arguments, and ``context`` if it takes it (also with ``**kwargs``).
+    """
+    plain = _plain_resolver_parameters(resolver)
+    if plain is not None:
+        keywords = {"x": x, "y": y}
+        if "context" in plain or any(
+            p.kind is inspect.Parameter.VAR_KEYWORD for p in plain.values()
+        ):
+            keywords["context"] = context
+        return resolver(**keywords)
+    return resolver(
+        x,
+        y,
+        positional_parameters={"x": 0, "y": 1},
+        named_parameters={
+            **(named_parameters or {}),
+            "x": x,
+            "y": y,
+            "context": context,
+        },
+    )
+
+
 def call_reducer(
     reducer: Callable,
     data: Any,
