@@ -8,11 +8,21 @@ import numpy
 from numpy.typing import ArrayLike
 from rio_tiler.models import ImageData
 
-from ...errors import OpenEOException
-from .callbacks import DIMENSION_LABELS_PARAMETER, recompute_each_call
+from ...errors import (  # noqa: F401 (OverlapResolverMissing: imported from here)
+    OpenEOException,
+    OverlapResolverMissing,
+    ProcessParameterInvalid,
+)
+from .callbacks import (
+    DIMENSION_LABELS_PARAMETER,
+    call_overlap_resolver,
+    recompute_each_call,
+)
 from .core import process
 from .data_model import RasterStack
 from .reduce import REDUCED_TEMPORAL_SENTINEL, _normalize_to_naive_utc
+from .vector_generic import merge_vector_cubes, vector_dimension, with_labels
+from .vector_model import TEMPORAL_DIMENSION, VectorCube
 
 __all__ = [
     "array_element",
@@ -464,11 +474,11 @@ def _rename_temporal_labels(
 
 @process
 def rename_labels(
-    data: RasterStack,
+    data: Union[RasterStack, VectorCube],
     dimension: str,
     target: List[Union[str, float]],
     source: Optional[List[Union[str, float]]] = None,
-) -> RasterStack:
+) -> Union[RasterStack, VectorCube]:
     """Rename the labels of a dimension in the data cube.
 
     Supports the spectral (``"bands"``/``"spectral"``) and temporal
@@ -492,11 +502,22 @@ def rename_labels(
         LabelsNotEnumerated: If a source label does not exist.
         LabelExists: If a renamed label collides with another label.
     """
+    source = list(source or [])
+    target = list(target)
+
+    if isinstance(data, VectorCube):
+        name = vector_dimension(data, dimension, "rename_labels")
+        current = list(data.labels[name])
+        old: List[Any] = list(source)
+        new: List[Any] = list(target)
+        if name == TEMPORAL_DIMENSION:
+            old = [_coerce_temporal_label(s) for s in old]
+            new = [_coerce_temporal_label(t) for t in new]
+        return with_labels(data, name, _compute_renamed_labels(current, old, new))
+
     if not data:
         raise ValueError("Expected a non-empty data cube")
 
-    source = list(source or [])
-    target = list(target)
     dim = dimension.lower()
 
     if dim in ("bands", "spectral"):
@@ -511,22 +532,12 @@ def rename_labels(
     )
 
 
-class OverlapResolverMissing(OpenEOException):
-    """Raised when overlapping data cubes have no overlap resolver specified."""
-
-    def __init__(self) -> None:
-        super().__init__(
-            message="Overlapping data cubes, but no overlap resolver has been specified.",
-            code="OverlapResolverMissing",
-            status_code=400,
-        )
-
-
 def _merge_images_bands(
     img1: ImageData,
     img2: ImageData,
     overlap_resolver: Optional[Callable],
     context: Optional[Any] = None,
+    named_parameters: Optional[Dict[str, Any]] = None,
 ) -> ImageData:
     """Merge two ImageData objects along the band dimension.
 
@@ -553,7 +564,9 @@ def _merge_images_bands(
     def _resolve(x: numpy.ndarray, y: numpy.ndarray) -> numpy.ndarray:
         if overlap_resolver is None:
             raise OverlapResolverMissing()
-        return numpy.asanyarray(overlap_resolver(x=x, y=y, context=context))
+        return numpy.asanyarray(
+            call_overlap_resolver(overlap_resolver, x, y, context, named_parameters)
+        )
 
     def _image(array: numpy.ndarray, band_names: List[str]) -> ImageData:
         return ImageData(
@@ -615,11 +628,12 @@ def _merge_images_bands(
 
 @process
 def merge_cubes(
-    cube1: RasterStack,
-    cube2: RasterStack,
+    cube1: Union[RasterStack, VectorCube],
+    cube2: Union[RasterStack, VectorCube],
     overlap_resolver: Optional[Callable] = None,
     context: Optional[Any] = None,
-) -> RasterStack:
+    named_parameters: Optional[Dict[str, Any]] = None,
+) -> Union[RasterStack, VectorCube]:
     """Merge two compatible data cubes.
 
     The data cubes must share compatible spatial dimensions. Temporal and band
@@ -647,7 +661,24 @@ def merge_cubes(
     Raises:
         OverlapResolverMissing: When overlapping data exists but no resolver
             was provided.
+        ProcessParameterInvalid: When one cube is a raster data cube and the
+            other a vector data cube.
+        IncompatibleGeometryTypes: When two vector data cubes have
+            different base geometry types.
     """
+    vector1, vector2 = isinstance(cube1, VectorCube), isinstance(cube2, VectorCube)
+    if vector1 != vector2:
+        raise ProcessParameterInvalid(
+            "merge_cubes: it is not possible to merge a vector and a raster "
+            "data cube (openEO specification). Use vector_to_raster to convert "
+            "the vector data cube first."
+        )
+    if isinstance(cube1, VectorCube) and isinstance(cube2, VectorCube):
+        return merge_vector_cubes(
+            cube1, cube2, overlap_resolver, context, named_parameters
+        )
+    assert isinstance(cube1, RasterStack) and isinstance(cube2, RasterStack)
+
     # Get reference spatial dimensions from cube1 metadata (avoids loading pixel data)
     target_height = cube1.height
     target_width = cube1.width
@@ -711,6 +742,7 @@ def merge_cubes(
                 _match_size(cube2[norm_to_key2[key]]),
                 resolver,
                 context,
+                named_parameters,
             )
 
     return RasterStack.from_images(merged_images)

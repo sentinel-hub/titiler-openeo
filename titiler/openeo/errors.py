@@ -374,6 +374,112 @@ class OutputLimitExceeded(OpenEOException):
         )
 
 
+class VectorFeatureLimitExceeded(OpenEOException):
+    """A vector data cube has more geometries than the maximum allowed."""
+
+    def __init__(self, process: str, max_features: int):
+        """Initialize error with the process and the limit."""
+        super().__init__(
+            message=(
+                f"{process} makes more than {max_features:,} geometries "
+                f"(max allowed: {max_features:,}). Reduce the area, or group "
+                "the values first (for example with a classification)."
+            ),
+            code="OutputLimitExceeded",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+
+
+class VectorizeEdgeLimitExceeded(OpenEOException):
+    """A raster has too many zone boundaries to convert into polygons."""
+
+    def __init__(self, process: str, edges: int, max_edges: int):
+        """Initialize error with the process, the edge count and the limit."""
+        super().__init__(
+            message=(
+                f"{process}: the raster has {edges:,} pixel edges between "
+                f"zones of different values (max allowed: {max_edges:,}). The "
+                "polygons would be too many or too complex. Group the values "
+                "first (for example with a classification), use a coarser "
+                "resolution, or reduce the area."
+            ),
+            code="OutputLimitExceeded",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+
+
+class UnitMismatch(OpenEOException):
+    """A distance in metres is given for a CRS whose unit is not the metre."""
+
+    def __init__(self, message: str):
+        """Initialize error with the message."""
+        super().__init__(
+            message=message,
+            code="UnitMismatch",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+
+
+class DimensionNotAvailable(OpenEOException):
+    """A process names a dimension that the data cube does not have."""
+
+    def __init__(self, dimension: str):
+        """Initialize error with the name of the dimension."""
+        super().__init__(
+            message=f"A dimension with the name '{dimension}' does not exist.",
+            code="DimensionNotAvailable",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+
+
+class DimensionMissing(OpenEOException):
+    """A process needs a dimension of a type that the data cube does not have."""
+
+    def __init__(self, message: str):
+        """Initialize error with the message of the process."""
+        super().__init__(
+            message=message,
+            code="DimensionMissing",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+
+
+class OverlapResolverMissing(OpenEOException):
+    """Raised when overlapping data cubes have no overlap resolver specified."""
+
+    def __init__(self) -> None:
+        """Initialize error."""
+        super().__init__(
+            message="Overlapping data cubes, but no overlap resolver has been specified.",
+            code="OverlapResolverMissing",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+
+
+class IncompatibleGeometryTypes(OpenEOException):
+    """merge_cubes: two vector data cubes with different base geometry types."""
+
+    def __init__(self, message: str):
+        """Initialize error with the geometry types."""
+        super().__init__(
+            message=message,
+            code="IncompatibleGeometryTypes",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+
+
+class GeometriesOverlap(OpenEOException):
+    """apply_polygon: a pixel is in more than one polygon."""
+
+    def __init__(self, message: str):
+        """Initialize error with the overlapping polygons."""
+        super().__init__(
+            message=message,
+            code="GeometriesOverlap",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+
+
 class MixedCRSError(OpenEOException):
     """The input data contains mixed coordinate reference systems."""
 
