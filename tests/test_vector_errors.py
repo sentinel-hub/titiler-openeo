@@ -126,6 +126,14 @@ def test_generic_processes_are_not_supported_yet(vector, process_id):
     )
 
 
+def test_not_yet_supported_only_for_data_cube_parameters(vector, raster):
+    """A vector cube in a text parameter is an invalid request (400), not 501."""
+    with pytest.raises(ProcessParameterInvalid) as error:
+        _run("add_dimension", data=raster, name=vector, label="a")
+    assert error.value.status_code == 400
+    assert "Parameter 'name'" in str(error.value)
+
+
 @pytest.mark.parametrize("vector_first", [True, False])
 def test_merge_cubes_vector_and_raster(vector, raster, vector_first):
     """The openEO specification does not permit this merge."""

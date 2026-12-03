@@ -559,8 +559,15 @@ def _hint(processes: Tuple[str, ...], func_name: str, action: str) -> str:
 
 
 def _reject_vector_cube(param_name: str, param_type: Any, func_name: str) -> None:
-    """Raise a clear error for a vector data cube that the parameter does not take."""
-    if func_name in VECTOR_CUBE_NOT_YET_SUPPORTED:
+    """Raise a clear error for a vector data cube that the parameter does not take.
+
+    `FeatureUnsupported` (501) only for a data cube parameter of a process that
+    openEO allows on vector cubes: a vector cube in another parameter (for
+    example the `name` text of `add_dimension`) is an invalid request (400).
+    """
+    if func_name in VECTOR_CUBE_NOT_YET_SUPPORTED and _is_rasterstack_type_expected(
+        param_type
+    ):
         raise FeatureUnsupported(
             f"Process '{func_name}' does not support vector data cubes yet "
             f"(parameter '{param_name}')."
