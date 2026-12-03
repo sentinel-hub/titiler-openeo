@@ -1,10 +1,18 @@
 # CI scenario: a read-only root filesystem, non-root and without capabilities,
 # with a writable /tmp from extraVolumes. Proves the pod starts and serves so.
+# With seccompProfile, the pod meets the "restricted" Pod Security Standard.
 replicaCount: 1
 
 image:
   repository: titiler-openeo
   tag: dev
+
+# Basic auth needs at least one user. CI-only placeholder, not a real credential.
+auth:
+  basic:
+    users:
+      - username: "ci-user"
+        password: "ci-only-not-a-secret"
 
 # Small, as in postgres-values.yaml: `ct install --skip-clean-up` keeps the
 # earlier scenarios running on the same kind node.
@@ -16,7 +24,23 @@ resources:
     cpu: 100m
     memory: 256Mi
 
+# Merged with the default podSecurityContext: its sysctls and fsGroup stay.
+podSecurityContext:
+  seccompProfile:
+    type: RuntimeDefault
+
 securityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+# The init-store container copies the JSON seed into the volume as the image's
+# user: fsGroup makes the volume writable to it, so it needs no root.
+initContainerSecurityContext:
   runAsNonRoot: true
   runAsUser: 65532
   allowPrivilegeEscalation: false

@@ -392,3 +392,19 @@ tests:
           content:
             name: tmp
             mountPath: /tmp
+
+  - it: should add no extra volume or mount by default
+    asserts:
+      - notContains:
+          path: spec.template.spec.volumes
+          content:
+            name: tmp
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: tmp
+          any: true
+      - lengthEqual:
+          path: spec.template.spec.volumes
+          count: 2

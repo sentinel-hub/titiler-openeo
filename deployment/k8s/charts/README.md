@@ -217,8 +217,10 @@ admin guide's upgrade notes), so it is safe to run on every upgrade.
 * **Environment**: the Job gets `TITILER_OPENEO_STORE_URL` and
   `TITILER_OPENEO_TILE_STORE_URL` from the same values as the API (`database`,
   `env`, `envVars`), and the `env` map (for example `PGSSLMODE`), but no other
-  `envVars` entry and no volume. A DSN that needs a file from
-  `extraHostPathMounts` (such as `sslrootcert=/certs/ca.pem`) fails in the Job.
+  `envVars` entry and no volume (`extraVolumes` included). A DSN that needs a
+  file from `extraHostPathMounts` (such as `sslrootcert=/certs/ca.pem`) fails in
+  the Job. The Job writes no file, so it runs with
+  `securityContext.readOnlyRootFilesystem: true` and no writable `/tmp`.
 * **JSON or DuckDB store with a PostgreSQL tile store** (a
   `TITILER_OPENEO_TILE_STORE_URL` set through `env` or `envVars`): there is no
   Job, so nothing creates `tile_assignments`. After install and each upgrade,
@@ -343,6 +345,40 @@ resources:
     cpu: 1
     memory: 2Gi
 ```
+
+### Read-only root filesystem
+
+The API writes only to `/tmp` (GDAL temp files, `CPL_TMPDIR`) and to the data
+volume. Mount an `emptyDir` on `/tmp` to make the root filesystem read-only:
+
+```yaml
+podSecurityContext:
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+extraVolumes:
+  - name: tmp
+    emptyDir:
+      sizeLimit: 1Gi
+extraVolumeMounts:
+  - name: tmp
+    mountPath: /tmp
+```
+
+The kubelet evicts the pod when `/tmp` grows past `sizeLimit`. With the JSON
+store, also set `initContainerSecurityContext` as `securityContext`: the
+init-store container then runs as uid 65532 too. With these settings, the pod
+meets the "restricted" Pod Security Standard. `ci/readonly-rootfs-values.yaml`
+installs this setup in CI.
 
 ### Autoscaling Configuration
 
