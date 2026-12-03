@@ -257,10 +257,11 @@ def _apply_temporal_dimension(
     Raises:
         ValueError: If the process returns invalid data
     """
-    if not isinstance(data, dict) or not data:
-        raise ValueError(
-            "Expected a non-empty RasterStack for temporal dimension processing"
-        )
+    if not isinstance(data, dict):
+        raise ValueError("Expected a RasterStack for temporal dimension processing")
+    if not data:
+        # An empty cube stays empty; save_result gives DataCubeEmpty (ADR 0016 §2.6).
+        return data
 
     # Per the openEO ``apply_dimension`` spec the callback receives the values
     # along the dimension as an array (a labeled array), not the datacube itself.
@@ -436,10 +437,11 @@ def _apply_spectral_dimension_stack(
     Raises:
         ValueError: If the process returns invalid data
     """
-    if not isinstance(data, dict) or not data:
-        raise ValueError(
-            "Expected a non-empty RasterStack for spectral dimension processing"
-        )
+    if not isinstance(data, dict):
+        raise ValueError("Expected a RasterStack for spectral dimension processing")
+    if not data:
+        # An empty cube stays empty; save_result gives DataCubeEmpty (ADR 0016 §2.6).
+        return data
 
     # CRITICAL: evaluate the callback EXACTLY ONCE on the whole stack, never once
     # per image. The openEO executor (openeo_pg_parser_networkx) memoizes each

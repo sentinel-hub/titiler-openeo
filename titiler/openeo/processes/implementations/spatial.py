@@ -555,7 +555,8 @@ def resample_cube_spatial(
         The source cube resampled onto the target's spatial grid.
     """
     if not data:
-        raise ValueError("Expected a non-empty data cube")
+        # An empty cube stays empty; save_result gives DataCubeEmpty (ADR 0016 §2.6).
+        return data
     if not target:
         raise ValueError("Expected a non-empty target data cube")
 
