@@ -30,7 +30,16 @@ from rasterio.crs import CRS
 from rasterio.warp import transform_geom
 from rio_tiler.constants import WGS84_CRS
 
-from .dimensions import GEOMETRY_DIMENSION, TEMPORAL_DIMENSION  # noqa: F401
+from ...errors import DimensionNotAvailable
+from .dimensions import (  # noqa: F401 (TEMPORAL_DIMENSION: imported from here)
+    BANDS_TYPE,
+    GEOMETRY_DIMENSION,
+    GEOMETRY_TYPE,
+    OTHER_TYPE,
+    TEMPORAL_DIMENSION,
+    TEMPORAL_TYPE,
+    canonical_dimension,
+)
 
 # Property values that the GIS formats store as they are. Others become JSON.
 _SCALARS = (str, int, float, bool, date)
@@ -187,6 +196,42 @@ class VectorCube:
                 f"{self.values.shape}, expected {expected} for the dimensions "
                 f"{self.dims}"
             )
+
+    def dimension_names(self) -> Tuple[str, ...]:
+        """Return the names of the dimensions (ADR 0016 §2.2)."""
+        return tuple(self.dims)
+
+    def dimension_type(self, name: str) -> str:
+        """Return the type of a dimension of the cube.
+
+        Raises:
+            DimensionNotAvailable: If the cube has no such dimension.
+
+        """
+        if name not in self.dims:
+            raise DimensionNotAvailable(name)
+        if name == GEOMETRY_DIMENSION:
+            return GEOMETRY_TYPE
+        canonical = canonical_dimension(name)
+        if canonical == TEMPORAL_DIMENSION:
+            return TEMPORAL_TYPE
+        if canonical is not None:
+            return BANDS_TYPE
+        return OTHER_TYPE
+
+    def dimension_labels(self, name: str) -> List[Any]:
+        """Return the labels of a dimension, in the order of the cube.
+
+        The labels of `geometry` are the geometries (GeoJSON, in `crs`).
+
+        Raises:
+            DimensionNotAvailable: If the cube has no such dimension.
+
+        """
+        self.dimension_type(name)  # checks the name
+        if name == GEOMETRY_DIMENSION:
+            return list(self.geometries)
+        return list(self.labels[name])
 
     def select(self, indices: Iterable[int]) -> "VectorCube":
         """Return a cube with the geometries at `indices` only, in that order."""

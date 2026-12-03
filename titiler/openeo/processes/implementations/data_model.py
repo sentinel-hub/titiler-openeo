@@ -5,7 +5,7 @@ import logging
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import (
     Any,
     Callable,
@@ -32,6 +32,18 @@ from rio_tiler.tasks import TaskType, filter_tasks
 from rio_tiler.types import BBox
 
 from ...cancellation import raise_if_cancelled, submit_in_context
+from ...errors import DimensionNotAvailable
+from .dimensions import (
+    BANDS_DIMENSION,
+    BANDS_TYPE,
+    SPATIAL_TYPE,
+    TEMPORAL_DIMENSION,
+    TEMPORAL_TYPE,
+    X_DIMENSION,
+    Y_DIMENSION,
+    placeholder_band_names,
+    to_naive_utc,
+)
 
 # https://openeo.org/documentation/1.0/developers/backends/performance.html#datacube-processing
 # Here it is important to note that openEO does not enforce or define how the datacube should look like on the backend.
@@ -68,19 +80,18 @@ def _label_bands(img: Any, band_names: Optional[List[str]]) -> Any:
     return labelled
 
 
-def _normalize_to_naive_utc(dt: datetime) -> datetime:
-    """Convert a datetime to naive UTC.
+# The one source of truth for the temporal key form; other modules import it
+# from here (ADR 0016 §2.3).
+_normalize_to_naive_utc = to_naive_utc
 
-    If the datetime is tz-aware, convert to UTC and strip tzinfo.
-    If naive, treat as UTC (return as-is).
-
-    RasterStack keys are normalized through this so a single stack never mixes
-    tz-aware and tz-naive datetimes (which can't be compared/sorted). This is the
-    one source of truth — other modules import it from here.
-    """
-    if dt.tzinfo is not None:
-        return dt.astimezone(timezone.utc).replace(tzinfo=None)
-    return dt
+# The key of the one slice of a cube WITHOUT a temporal dimension (ADR 0016
+# §2.3), for example after `reduce_dimension(dimension="t")`. It is not a label:
+# `RasterStack.has_temporal_dimension` is False for such a cube, and the
+# processes use that property, never this key. The key stays a datetime (the
+# keys are sorted and normalized as datetimes), and it is the same for every
+# such cube, so that it survives the processes that rebuild a stack from its
+# keys. A date of 1900 cannot be an acquisition date.
+_NO_TEMPORAL_KEY = datetime(1900, 1, 1)
 
 
 def compute_cutline_mask(
@@ -415,6 +426,74 @@ class RasterStack(Dict[datetime, ImageData]):
     def band_names(self) -> List[str]:
         """List of band names."""
         return self._band_names
+
+    @property
+    def has_temporal_dimension(self) -> bool:
+        """Return False for a cube without a temporal dimension (ADR 0016 §2.3).
+
+        An empty cube (for example after a temporal filter with no match) has
+        a temporal dimension without labels.
+        """
+        return self._keys != [_NO_TEMPORAL_KEY]
+
+    def dimension_names(self) -> Tuple[str, ...]:
+        """Return the names of the dimensions (ADR 0016 §2.2)."""
+        if self.has_temporal_dimension:
+            return (X_DIMENSION, Y_DIMENSION, TEMPORAL_DIMENSION, BANDS_DIMENSION)
+        return (X_DIMENSION, Y_DIMENSION, BANDS_DIMENSION)
+
+    def dimension_type(self, name: str) -> str:
+        """Return the type of a dimension of the cube.
+
+        Raises:
+            DimensionNotAvailable: If the cube has no such dimension.
+        """
+        types = {
+            X_DIMENSION: SPATIAL_TYPE,
+            Y_DIMENSION: SPATIAL_TYPE,
+            TEMPORAL_DIMENSION: TEMPORAL_TYPE,
+            BANDS_DIMENSION: BANDS_TYPE,
+        }
+        if name not in self.dimension_names():
+            raise DimensionNotAvailable(name)
+        return types[name]
+
+    def dimension_labels(self, name: str) -> List[Any]:
+        """Return the labels of a dimension, in the order of the cube.
+
+        - `x`, `y`: the coordinates of the pixel centers, in the cube CRS
+          (`y` from north to south). No pixel is read.
+        - `t`: naive UTC datetimes (the keys).
+        - `bands`: the band names, or `b1`, `b2`... for bands without a name.
+
+        Raises:
+            DimensionNotAvailable: If the cube has no such dimension.
+        """
+        self.dimension_type(name)  # checks the name
+        if name == TEMPORAL_DIMENSION:
+            return list(self._keys)
+        if name == BANDS_DIMENSION:
+            return self._band_labels()
+        if self._bounds is None or not self._width or not self._height:
+            return []
+        west, south, east, north = self._bounds
+        if name == X_DIMENSION:
+            step = (east - west) / self._width
+            return [west + (i + 0.5) * step for i in range(self._width)]
+        step = (north - south) / self._height
+        return [north - (j + 0.5) * step for j in range(self._height)]
+
+    def _band_labels(self) -> List[str]:
+        """Return the band names: the stack's, else those of the first slice."""
+        if self._band_names:
+            return list(self._band_names)
+        if not self._keys:
+            return []
+        ref = self.get_image_ref(self._keys[0])
+        if ref is not None and ref.band_names:
+            return list(ref.band_names)
+        first = self.first
+        return list(first.band_descriptions or placeholder_band_names(first.count))
 
     def get_image_ref(self, key: datetime) -> Optional[ImageRef]:
         """Get the ImageRef for a given timestamp key.
@@ -984,6 +1063,16 @@ class RasterStack(Dict[datetime, ImageData]):
                 {key: func(ref.realize()) for key, ref in refs}, **overrides
             )
         return self.map_tasks(lambda _key, realize: func(realize()), **overrides)
+
+    @classmethod
+    def without_temporal_dimension(cls, image: ImageData, **kwargs) -> "RasterStack":
+        """Return a cube of one image, without a temporal dimension.
+
+        Args:
+            image: The image.
+            **kwargs: As for `from_images`.
+        """
+        return cls.from_images({_NO_TEMPORAL_KEY: image}, **kwargs)
 
     @classmethod
     def from_images(cls, images: Dict[datetime, ImageData], **kwargs) -> "RasterStack":

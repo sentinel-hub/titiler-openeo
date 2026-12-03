@@ -1,7 +1,6 @@
 """titiler.openeo filter processes."""
 
 import math
-from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Union
 
 import numpy
@@ -11,13 +10,14 @@ from rasterio.crs import CRS
 from rasterio.transform import from_bounds
 from rasterio.warp import transform_bounds
 
-from ...errors import DimensionMissing, DimensionNotAvailable, OpenEOException
+from ...errors import DimensionNotAvailable  # noqa: F401 (imported from here)
+from ...errors import DimensionMissing, OpenEOException
 from .data_model import ImageData, RasterStack
 from .dimensions import (
     BANDS_DIMENSION,
     TEMPORAL_DIMENSION,
-    canonical_dimension,
     require_temporal_dimension,
+    resolve_label_dimension,
 )
 from .geometry_grid import (
     as_vector_cube,
@@ -26,6 +26,7 @@ from .geometry_grid import (
     stack_grid,
     window_bounds,
 )
+from .labels import callback_label
 from .reduce import _interval_to_pair, _parse_intervals, _timestamp_in_interval
 from .vector_generic import filter_vector_bbox, select_labels, vector_dimension
 from .vector_model import VectorCube
@@ -371,15 +372,6 @@ def filter_spatial(
     )
 
 
-def _temporal_label(key: datetime) -> datetime:
-    """Return the label of a temporal key (naive UTC) as an aware UTC datetime.
-
-    The graph parser turns date strings of a process graph into aware
-    datetimes, so an aware label compares with them (for example in ``gte``).
-    """
-    return key.replace(tzinfo=timezone.utc)
-
-
 def _label_condition(
     condition: Callable, labels: List[Any], context: Optional[Any]
 ) -> numpy.ndarray:
@@ -406,10 +398,7 @@ def _filter_vector_labels(
     name = vector_dimension(data, dimension, "filter_labels")
     labels = data.labels[name]
     if name == TEMPORAL_DIMENSION:
-        labels = [
-            _temporal_label(label) if isinstance(label, datetime) else label
-            for label in labels
-        ]
+        labels = [callback_label(label) for label in labels]
     keep = _label_condition(condition, labels, context)
     return select_labels(data, name, [i for i, ok in enumerate(keep) if ok])
 
@@ -442,9 +431,7 @@ def filter_labels(
     """
     if isinstance(data, VectorCube):
         return _filter_vector_labels(data, condition, dimension, context)
-    dim = canonical_dimension(dimension)
-    if dim is None:
-        raise DimensionNotAvailable(dimension)
+    dim = resolve_label_dimension(data, dimension, "filter_labels")
     if not data:
         return data
 
@@ -452,7 +439,7 @@ def filter_labels(
     # Only a band filter needs the band names (they can realize a slice).
     band_names = [] if dim == TEMPORAL_DIMENSION else _cube_band_names(data)
     labels: List[Any] = (
-        [_temporal_label(k) for k in keys] if dim == TEMPORAL_DIMENSION else band_names
+        [callback_label(k) for k in keys] if dim == TEMPORAL_DIMENSION else band_names
     )
 
     keep = _label_condition(condition, labels, context)

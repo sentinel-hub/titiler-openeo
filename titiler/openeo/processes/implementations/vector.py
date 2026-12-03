@@ -1,7 +1,7 @@
 """titiler.openeo.processes Vector (ADR 0014)."""
 
 import math
-from datetime import date, datetime
+from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy
@@ -24,8 +24,8 @@ from ...errors import (
 )
 from ...settings import ProcessingSettings
 from .data_model import RasterStack
+from .dimensions import parse_temporal_label
 from .geometry_grid import stack_grid
-from .reduce import REDUCED_TEMPORAL_SENTINEL
 from .vector_model import (
     GEOMETRY_DIMENSION,
     TEMPORAL_DIMENSION,
@@ -97,7 +97,7 @@ def raster_to_vector(data: RasterStack) -> VectorCube:
     # `items()` realizes the slices and leaves out those that failed (for
     # example `TileOutsideBounds`): count the dates on the slices that exist.
     items = list(data.items())
-    dates = [key for key, _ in items if key != REDUCED_TEMPORAL_SENTINEL]
+    dates = [key for key, _ in items] if data.has_temporal_dimension else []
     with_dates = len(dates) > 1
 
     crs = None
@@ -497,19 +497,13 @@ def _numeric_values(cube: VectorCube) -> numpy.ndarray:
 
 def _date_key(label: Any) -> datetime:
     """Return a label of the `t` dimension as a datetime."""
-    if isinstance(label, datetime):
-        return label
-    if isinstance(label, date):
-        return datetime(label.year, label.month, label.day)
-    if isinstance(label, str):
-        try:
-            return datetime.fromisoformat(label.replace("Z", "+00:00"))
-        except ValueError:
-            pass
-    raise ProcessParameterInvalid(
-        f"vector_to_raster: the label {label!r} of the dimension "
-        f"'{TEMPORAL_DIMENSION}' is not a date."
-    )
+    try:
+        return parse_temporal_label(label)
+    except ValueError as error:
+        raise ProcessParameterInvalid(
+            f"vector_to_raster: the label {label!r} of the dimension "
+            f"'{TEMPORAL_DIMENSION}' is not a date."
+        ) from error
 
 
 def vector_to_raster(data: VectorCube, target: RasterStack) -> RasterStack:
@@ -563,10 +557,13 @@ def vector_to_raster(data: VectorCube, target: RasterStack) -> RasterStack:
         axis = data.dims.index(TEMPORAL_DIMENSION)
         values = numpy.moveaxis(values, axis, 1)
         mask = numpy.moveaxis(mask, axis, 1)
-        keys = [_date_key(label) for label in data.labels[TEMPORAL_DIMENSION]]
+        keys: List[Optional[datetime]] = [
+            _date_key(label) for label in data.labels[TEMPORAL_DIMENSION]
+        ]
     else:
+        # No temporal dimension: one slice, without a date (ADR 0016 §2.3).
         values, mask = values[:, numpy.newaxis], mask[:, numpy.newaxis]
-        keys = [REDUCED_TEMPORAL_SENTINEL]
+        keys = [None]
     band_names = (
         [str(label) for label in data.labels[other[0]]] if other else [VALUE_BAND]
     )
@@ -611,7 +608,7 @@ def vector_to_raster(data: VectorCube, target: RasterStack) -> RasterStack:
     covered = index > 0
     index = numpy.maximum(index - 1, 0)
 
-    images = {}
+    images: Dict[Optional[datetime], ImageData] = {}
     for d, key in enumerate(keys):
         # (height, width, band) -> (band, height, width)
         array = numpy.moveaxis(values[index, d], -1, 0)
@@ -622,4 +619,8 @@ def vector_to_raster(data: VectorCube, target: RasterStack) -> RasterStack:
             bounds=bounds,
             band_descriptions=band_names,
         )
-    return RasterStack.from_images(images)
+    if None in images:
+        return RasterStack.without_temporal_dimension(images[None])
+    return RasterStack.from_images(
+        {key: image for key, image in images.items() if key is not None}
+    )
