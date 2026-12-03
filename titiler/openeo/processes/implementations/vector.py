@@ -1,5 +1,6 @@
 """titiler.openeo.processes Vector (ADR 0014)."""
 
+import math
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy
@@ -359,6 +360,9 @@ def _utm_epsg(cube: VectorCube, shapely: Any) -> Optional[int]:
     xs, ys = [(minx + maxx) / 2], [(miny + maxy) / 2]
     if cube.crs != WGS84_CRS:
         xs, ys = transform(cube.crs, WGS84_CRS, xs, ys)
+    # Empty geometries only: the bounds are NaN, so there is no zone to name.
+    if not (math.isfinite(xs[0]) and math.isfinite(ys[0])):
+        return None
     zone = int((xs[0] + 180) // 6) % 60 + 1
     return (32600 if ys[0] >= 0 else 32700) + zone
 

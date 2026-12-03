@@ -148,6 +148,15 @@ def test_vector_buffer_geographic_crs_names_the_utm_zone():
         vector_buffer(south, 10)
 
 
+def test_vector_buffer_empty_geometries_in_degrees():
+    """Only empty geometries in EPSG:4326: UnitMismatch, without a UTM zone."""
+    cube = VectorCube(geometries=[{"type": "Polygon", "coordinates": []}], crs=WGS84)
+    with pytest.raises(UnitMismatch) as error:
+        vector_buffer(cube, 10)
+    assert "Reproject the cube first with vector_reproject." in error.value.message
+    assert "UTM zone" not in error.value.message
+
+
 def test_vector_buffer_feet_crs():
     """A projected CRS in feet also gives UnitMismatch."""
     cube = _area((0, 0, 100, 100), crs=CRS.from_epsg(2263))
