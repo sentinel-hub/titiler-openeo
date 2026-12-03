@@ -143,10 +143,23 @@ def _ogr_reader(format_name: str, layer_option: Optional[str] = None):
             category=RuntimeWarning,
         )
         limit = ProcessingSettings().max_vector_features
+        path = _vsi_path(url, href)
+        # Layer 0 if no layer is given: with more than one layer, pyogrio warns
+        # with the path, which can be a signed URL.
+        layer = (options.get(layer_option) if layer_option else None) or 0
         try:
+            # pyogrio opens a file with any driver: check that the file has the
+            # requested format (a GeoJSON file read as GPKG would also escape
+            # `max_vector_download_bytes`).
+            driver = pyogrio.read_info(path, layer=layer)["driver"]
+            if driver != format_name:
+                raise FormatUnsuitable(
+                    f"load_url can't read {url} as {format_name}: it is a "
+                    f"{driver} file."
+                )
             meta, _, wkb, fields = pyogrio.raw.read(
-                _vsi_path(url, href),
-                layer=options.get(layer_option) if layer_option else None,
+                path,
+                layer=layer,
                 encoding=options.get("encoding"),
                 max_features=limit + 1,
             )
@@ -175,7 +188,12 @@ read_shapefile = _ogr_reader("ESRI Shapefile")
 
 
 def _read_parquet_table(data: bytes, url: str):
-    """Return the Parquet file as an arro3 Table."""
+    """Return the Parquet file as an arro3 Table.
+
+    The rows are read batch by batch, and the read stops above
+    `max_vector_features`: a small compressed file can hold millions of rows.
+    """
+    from arro3.core import Table
     from arro3.io import read_parquet
 
     # arro3 panics on a file that is not Parquet. A Rust panic is a
@@ -184,9 +202,17 @@ def _read_parquet_table(data: bytes, url: str):
         raise FormatUnsuitable(
             f"load_url can't read {url} as GeoParquet: not a Parquet file"
         )
+    limit = ProcessingSettings().max_vector_features
     try:
-        return read_parquet(data).read_all()
-    except (KeyboardInterrupt, SystemExit):
+        reader = read_parquet(data)
+        batches, rows = [], 0
+        for batch in reader:
+            rows += batch.num_rows
+            if rows > limit:
+                raise VectorFeatureLimitExceeded(_PROCESS, limit)
+            batches.append(batch)
+        return Table.from_batches(batches, schema=reader.schema)
+    except (KeyboardInterrupt, SystemExit, VectorFeatureLimitExceeded):
         raise
     except BaseException as error:
         raise FormatUnsuitable(
@@ -195,10 +221,19 @@ def _read_parquet_table(data: bytes, url: str):
 
 
 def _geoparquet_crs(column: Dict[str, Any]) -> CRS:
-    """Return the CRS of a GeoParquet geometry column (PROJJSON, OGC:CRS84 if absent)."""
-    crs = column.get("crs")
-    if crs is None:
+    """Return the CRS of a GeoParquet geometry column (PROJJSON, OGC:CRS84 if absent).
+
+    GeoParquet: an absent `crs` is OGC:CRS84, but `"crs": null` is an unknown
+    CRS, which a vector data cube can't have.
+    """
+    if "crs" not in column:
         return WGS84_CRS
+    crs = column["crs"]
+    if crs is None:
+        raise FormatUnsuitable(
+            "load_url can't read a GeoParquet file with an unknown CRS "
+            '(`"crs": null` in the `geo` metadata).'
+        )
     return CRS.from_user_input(json.dumps(crs) if isinstance(crs, dict) else crs)
 
 
@@ -210,6 +245,8 @@ def read_geoparquet(url: str, href: str, options: Dict) -> VectorCube:
         geo = json.loads(metadata[b"geo"])
         primary = geo["primary_column"]
         column = geo["columns"][primary]
+        if not isinstance(column, dict):
+            raise TypeError("the metadata of the geometry column is not an object")
     except (KeyError, TypeError, ValueError):
         raise FormatUnsuitable(
             f"load_url can't read {url} as GeoParquet: no valid `geo` metadata"

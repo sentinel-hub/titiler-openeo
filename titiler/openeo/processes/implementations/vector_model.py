@@ -24,14 +24,68 @@ TEMPORAL_DIMENSION = "t"
 _SCALARS = (str, int, float, bool, date)
 
 
+_GEOJSON_GEOMETRY_TYPES = (
+    "Point",
+    "MultiPoint",
+    "LineString",
+    "MultiLineString",
+    "Polygon",
+    "MultiPolygon",
+    "GeometryCollection",
+)
+
+
+def _check_geometry(geometry: Any, where: str) -> None:
+    """Raise ValueError if `geometry` is not null or a GeoJSON geometry object."""
+    if geometry is None:
+        return
+    kind = geometry.get("type") if isinstance(geometry, dict) else None
+    if kind not in _GEOJSON_GEOMETRY_TYPES:
+        raise ValueError(f"Invalid GeoJSON: {where} is not a geometry object")
+    if kind == "GeometryCollection":
+        parts = geometry.get("geometries")
+        if not isinstance(parts, list) or any(part is None for part in parts):
+            raise ValueError(
+                f"Invalid GeoJSON: the GeometryCollection {where} needs a list "
+                "of geometries"
+            )
+        for part in parts:
+            _check_geometry(part, where)
+    elif not isinstance(geometry.get("coordinates"), list):
+        raise ValueError(f"Invalid GeoJSON: the {kind} {where} has no coordinates")
+
+
+def _check_feature(feature: Any, where: str) -> None:
+    """Raise ValueError if `feature` is not a GeoJSON Feature object."""
+    if not isinstance(feature, dict) or feature.get("type") != "Feature":
+        raise ValueError(f"Invalid GeoJSON: {where} is not a Feature")
+    if not isinstance(feature.get("properties") or {}, dict):
+        raise ValueError(
+            f"Invalid GeoJSON: the properties of {where} are not an object"
+        )
+    _check_geometry(feature.get("geometry"), f"of {where}")
+
+
 def _normalize_features(obj: Any) -> List[Dict[str, Any]]:
-    """Return the features of a GeoJSON FeatureCollection, Feature or Geometry."""
+    """Return the features of a GeoJSON FeatureCollection, Feature or Geometry.
+
+    Raises:
+        ValueError: If the object is not valid GeoJSON (structure only).
+
+    """
     if not isinstance(obj, dict) or "type" not in obj:
         raise ValueError("Invalid GeoJSON format")
     if obj["type"] == "FeatureCollection":
-        return list(obj.get("features", []))
+        features = obj.get("features", [])
+        if not isinstance(features, list):
+            raise ValueError("Invalid GeoJSON: `features` is not a list")
+        for i, feature in enumerate(features):
+            _check_feature(feature, f"feature {i}")
+        return list(features)
     if obj["type"] == "Feature":
+        _check_feature(obj, "the feature")
         return [obj]
+    _check_geometry(obj, "the object")
     return [{"type": "Feature", "geometry": obj, "properties": {}}]
 
 

@@ -315,6 +315,22 @@ def test_geoparquet_covering_columns_are_not_properties(server):
             },
             "WKB encoding only",
         ),
+        (
+            {
+                "version": "1.1.0",
+                "primary_column": "geometry",
+                "columns": {"geometry": None},
+            },
+            "no valid `geo` metadata",
+        ),
+        (
+            {
+                "version": "1.1.0",
+                "primary_column": "geometry",
+                "columns": {"geometry": {"encoding": "WKB", "crs": None}},
+            },
+            "unknown CRS",
+        ),
     ],
 )
 def test_geoparquet_bad_metadata(server, geo, match):
@@ -413,6 +429,18 @@ def test_load_geojson_geometry_and_feature():
         ),
         (FEATURES, ["a", "arr"], "each value must be a scalar"),
         (FEATURES, ["a", "a"], "unique"),
+        ({"type": "FeatureCollection", "features": [None]}, None, "not a Feature"),
+        ({"type": "Point"}, None, "has no coordinates"),
+        (
+            {"type": "Feature", "geometry": "POINT (1 2)", "properties": {}},
+            None,
+            "not a geometry object",
+        ),
+        (
+            {"type": "Feature", "geometry": None, "properties": [1]},
+            None,
+            "properties .* are not an object",
+        ),
     ],
 )
 def test_load_geojson_errors(data, names, match):
@@ -490,3 +518,114 @@ def test_process_graph_load_geojson_to_geojson():
     document = json.loads(run().data)
     assert document["features"][0]["properties"]["values"] == {"a": 1.0, "b": 2.5}
     assert document["features"][1]["properties"]["values"] == {"a": None, "b": None}
+
+
+# Review fixes: driver, layers, Parquet batches, GeoJSON structure
+
+
+@pytest.mark.parametrize(
+    "fmt,name,data",
+    [
+        ("GPKG", "is_geojson.gpkg", lambda: json.dumps(FEATURES).encode()),
+        ("FlatGeobuf", "is_gpkg.fgb", lambda: encode(_utm_cube(), "GPKG").data),
+    ],
+)
+def test_load_url_driver_must_match(server, fmt, name, data):
+    """A file of another format is refused, not read with another driver."""
+    url = _publish(server, name, data())
+    with pytest.raises(FormatUnsuitable, match="it is a (GeoJSON|GPKG) file"):
+        load_url(url, fmt)
+
+
+def test_load_url_gpkg_several_layers(server, monkeypatch, tmp_path, recwarn):
+    """Without layer_name, layer 0 is read, and no warning shows the signed URL."""
+    import pyogrio
+    import shapely
+
+    path = tmp_path / "layers.gpkg"
+    for layer, count in (("first", 1), ("second", 3)):
+        pyogrio.raw.write(
+            str(path),
+            shapely.to_wkb(
+                np.array([shapely.Point(i, i) for i in range(count)], dtype=object)
+            ),
+            [np.arange(count)],
+            ["n"],
+            layer=layer,
+            driver="GPKG",
+            geometry_type="Point",
+            crs="EPSG:4326",
+            append=path.exists(),
+        )
+    monkeypatch.setattr(
+        io, "get_signer", lambda key: lambda href: f"{href}?token=secret"
+    )
+    url = _publish(server, "layers.gpkg", path.read_bytes())
+
+    assert len(load_url(url, "GPKG")) == 1
+    assert len(load_url(url, "GPKG", {"layer_name": "second"})) == 3
+    assert not [w for w in recwarn if "secret" in str(w.message)]
+
+
+def test_geoparquet_rows_are_read_up_to_the_limit(server, monkeypatch):
+    """The read stops after the batch that goes above max_vector_features.
+
+    arro3 reads batches of 1024 rows: 5000 rows with a limit of 1500 stop
+    after 2 batches.
+    """
+    import arro3.io
+    from arro3.core import Array, DataType, Table
+    from shapely import Point, to_wkb
+
+    folder, base = server
+    rows = 5000
+    arro3.io.write_parquet(
+        Table.from_pydict(
+            {
+                "geometry": Array(
+                    [to_wkb(Point(i, i)) for i in range(rows)], DataType.binary()
+                ),
+                "id": Array(list(range(rows)), DataType.int64()),
+            }
+        ),
+        str(folder / "groups.parquet"),
+        key_value_metadata={
+            "geo": json.dumps(
+                {
+                    "version": "1.1.0",
+                    "primary_column": "geometry",
+                    "columns": {"geometry": {"encoding": "WKB"}},
+                }
+            )
+        },
+        skip_arrow_metadata=True,
+    )
+    consumed = []
+    real = arro3.io.read_parquet
+
+    class Counting:
+        def __init__(self, data):
+            self._reader = real(data)
+            self.schema = self._reader.schema
+
+        def __iter__(self):
+            for batch in self._reader:
+                consumed.append(batch.num_rows)
+                yield batch
+
+    monkeypatch.setattr(arro3.io, "read_parquet", Counting)
+    monkeypatch.setenv("TITILER_OPENEO_PROCESSING_MAX_VECTOR_FEATURES", "1500")
+    with pytest.raises(VectorFeatureLimitExceeded):
+        load_url(f"{base}/groups.parquet", "GeoParquet")
+    assert consumed == [1024, 1024]
+
+
+def test_load_url_invalid_geojson_structure(server):
+    """A GeoJSON file with a null feature gives FormatUnsuitable, not a 500."""
+    url = _publish(
+        server,
+        "null_feature.geojson",
+        json.dumps({"type": "FeatureCollection", "features": [None]}).encode(),
+    )
+    with pytest.raises(FormatUnsuitable, match="not a Feature"):
+        load_url(url, "GeoJSON")
