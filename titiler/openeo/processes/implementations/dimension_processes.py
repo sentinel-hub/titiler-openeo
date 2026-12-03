@@ -62,15 +62,6 @@ def _exists(data: Cube, name: str) -> bool:
     return True
 
 
-def _copy(data: RasterStack) -> RasterStack:
-    """Return a new stack with the slices and the dimension names of `data`.
-
-    The input cube can be used by another process of the graph, so a process
-    never changes it.
-    """
-    return data.filter_keys(data.keys())
-
-
 def _temporal_label(label: Any, process: str) -> datetime:
     """Return a temporal label as a naive UTC datetime."""
     try:
@@ -137,8 +128,9 @@ def drop_dimension(data: Cube, name: str) -> Cube:
     if kind == TEMPORAL_TYPE:
         only = data[data.keys()[0]]
         return RasterStack.without_temporal_dimension(only).copy_dimension_names(data)
+    # A new stack: the input cube can be used by another process of the graph.
     # The slices keep their one band axis.
-    return _copy(data).set_dimension_names(**{BANDS_TYPE: None})
+    return data.filter_keys(data.keys()).set_dimension_names(**{BANDS_TYPE: None})
 
 
 def rename_dimension(data: Cube, source: str, target: str) -> Cube:
@@ -178,7 +170,8 @@ def rename_dimension(data: Cube, source: str, target: str) -> Cube:
             dim_types=dim_types,
         )
 
-    return _copy(data).set_dimension_names(**{kind: target})
+    # A new stack: the input cube can be used by another process of the graph.
+    return data.filter_keys(data.keys()).set_dimension_names(**{kind: target})
 
 
 def _add_vector_dimension(

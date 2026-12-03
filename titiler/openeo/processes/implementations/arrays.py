@@ -24,10 +24,10 @@ from .core import process
 from .data_model import RasterStack
 from .dimension_processes import add_dimension  # noqa: F401 (imported from here)
 from .dimensions import (
+    BANDS_TYPE,
     TEMPORAL_TYPE,
     label_dimension_type,
     parse_temporal_label,
-    placeholder_band_names,
 )
 from .labels import callback_labels, find_label_index, output_label
 from .reduce import _normalize_to_naive_utc
@@ -424,10 +424,8 @@ def _rename_band_labels(
     """Rename the spectral (band) labels of every image in the stack."""
     result: Dict[datetime, ImageData] = {}
     for key, img in data.items():
-        current = list(img.band_descriptions or [])
-        if not current:
-            # Bands are not named yet; positional placeholders of the right length.
-            current = placeholder_band_names(img.count)
+        # The stack's labels (ADR 0016 §2.2); `b1`, `b2`... for unnamed bands.
+        current = data.band_labels_for(img.count, img)
         renamed = _compute_renamed_labels(current, source, target)
         result[key] = ImageData(
             img.array,
@@ -523,6 +521,8 @@ def _merge_images_bands(
     overlap_resolver: Optional[Callable],
     context: Optional[Any] = None,
     named_parameters: Optional[Dict[str, Any]] = None,
+    bands1: Optional[List[str]] = None,
+    bands2: Optional[List[str]] = None,
 ) -> ImageData:
     """Merge two ImageData objects along the band dimension.
 
@@ -536,6 +536,10 @@ def _merge_images_bands(
         img2: Image from cube2 (already resized to match img1 spatial dims)
         overlap_resolver: Function to resolve overlapping values
         context: Additional context for the overlap resolver
+        named_parameters: The parameters of the enclosing graph.
+        bands1, bands2: The band labels of each cube, empty for a cube without
+            a bands dimension. The band descriptions of the images if not
+            given.
 
     Returns:
         Merged ImageData
@@ -543,8 +547,8 @@ def _merge_images_bands(
     Raises:
         OverlapResolverMissing: When overlap exists but no resolver was provided
     """
-    bands1 = list(img1.band_descriptions)
-    bands2 = list(img2.band_descriptions)
+    bands1 = list(img1.band_descriptions) if bands1 is None else bands1
+    bands2 = list(img2.band_descriptions) if bands2 is None else bands2
 
     def _resolve(x: numpy.ndarray, y: numpy.ndarray) -> numpy.ndarray:
         if overlap_resolver is None:
@@ -717,15 +721,51 @@ def merge_cubes(
         elif key not in norm_to_key1:
             merged_images[key] = _match_size(cube2[norm_to_key2[key]])
         else:
+            img1 = cube1[norm_to_key1[key]]
+            img2 = _match_size(cube2[norm_to_key2[key]])
             merged_images[key] = _merge_images_bands(
-                cube1[norm_to_key1[key]],
-                _match_size(cube2[norm_to_key2[key]]),
+                img1,
+                img2,
                 resolver,
                 context,
                 named_parameters,
+                _merge_band_labels(cube1, img1),
+                _merge_band_labels(cube2, img2),
             )
 
-    return RasterStack.from_images(merged_images)
+    stack = RasterStack.from_images(merged_images)
+    return stack.set_dimension_names(**_merged_dimension_names(cube1, cube2))
+
+
+def _merge_band_labels(cube: RasterStack, img: ImageData) -> List[str]:
+    """Return the band labels of a cube for merge_cubes (ADR 0016 §2.2).
+
+    A cube without a bands dimension gives no labels: it is merged with each
+    band of the other cube (openEO merge_cubes, example 4).
+    """
+    if not cube.has_bands_dimension:
+        return []
+    if not cube.band_names and not img.band_descriptions:
+        # Bands without any name: as a cube without a bands dimension.
+        return []
+    return cube.band_labels_for(img.count, img)
+
+
+def _merged_dimension_names(
+    cube1: RasterStack, cube2: RasterStack
+) -> Dict[str, Optional[str]]:
+    """Return the dimension names of the merged cube.
+
+    The names of `cube1`, and those of `cube2` for a dimension that only
+    `cube2` has.
+    """
+    names1 = cube1.dimension_names_by_type()
+    names2 = cube2.dimension_names_by_type()
+    if not cube1.has_temporal_dimension and cube2.has_temporal_dimension:
+        names1[TEMPORAL_TYPE] = names2[TEMPORAL_TYPE]
+    if names1[BANDS_TYPE] is None:
+        names1[BANDS_TYPE] = names2[BANDS_TYPE]
+    return names1
 
 
 @process

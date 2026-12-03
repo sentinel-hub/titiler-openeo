@@ -309,7 +309,7 @@ def _apply_temporal_dimension(
                 crs=first_ref.crs,
                 bounds=first_ref.bounds,
                 band_descriptions=_dimension_labels(
-                    first_ref.band_names, _band_count(result_array[i])
+                    data.band_labels(), _band_count(result_array[i])
                 ),
                 metadata={
                     "applied_dimension": "temporal",
@@ -461,9 +461,7 @@ def _apply_spectral_dimension_stack(
     transposed = numpy.moveaxis(stacked, 1, 0)  # (bands, time, height, width)
 
     # The callback's data is a labeled array: its labels are the band names.
-    band_labels = _band_labels(
-        data.band_names or images[0].band_descriptions, transposed.shape[0]
-    )
+    band_labels = data.band_labels_for(transposed.shape[0])
     result_array = process(
         transposed,
         positional_parameters=positional_parameters,
@@ -496,9 +494,7 @@ def _apply_spectral_dimension_stack(
         )
 
     # The band labels are preserved only when the band count is unchanged.
-    labels = _dimension_labels(
-        data.band_names or images[0].band_descriptions, per_time.shape[1]
-    )
+    labels = _dimension_labels(data.band_labels(), per_time.shape[1])
     result = {}
     for i, (key, img) in enumerate(zip(keys, images)):
         result[key] = ImageData(
@@ -770,7 +766,7 @@ def apply_polygon(
         dtypes.append(numpy.asarray(mask_value).dtype)
     dtype = numpy.result_type(*dtypes)
     # The labels of the input: the dates and the band names.
-    band_names = images[0].band_descriptions
+    band_names = data.band_labels_for(count, images[0])
     out: Dict[Any, ImageData] = {}
     for d, key in enumerate(keys):
         out_data = numpy.full(
