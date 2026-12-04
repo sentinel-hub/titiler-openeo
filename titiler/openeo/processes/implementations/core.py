@@ -204,7 +204,8 @@ def _resolve_special_parameter(
     """
     # Extract user_id from User objects when string type expected
     if param_name == "_openeo_user" and _is_string_type(param_type):
-        return param_value.user_id
+        # None on an anonymous tile: the process then refuses it (401).
+        return getattr(param_value, "user_id", None)
 
     _, effective_type = _is_optional_type(param_type)
 
