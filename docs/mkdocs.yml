@@ -70,6 +70,7 @@ nav:
     - Contributing: "contributing.md"
   - Migration:
     - RasterStack Migration Guide: "migration-rasterstack.md"
+    - XYZ Query Parameters Migration Guide: "migration-xyz-query-parameters.md"
 
 plugins:
   - search

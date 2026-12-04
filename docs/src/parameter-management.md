@@ -515,7 +515,7 @@ A few properties worth knowing:
 
 4. **Reserved Parameter Conflicts**: Don't define parameters that conflict with reserved names (`_openeo_*`, `spatial_extent_*`, `tile_*`). On the XYZ tile endpoint, the server sets the reserved parameters for each tile, and a query parameter with the same name is ignored.
 
-5. **Query Parameter Has No Effect on a Tile**: The XYZ tile endpoint reads only the parameters that the service declares in `parameters`. Declare the parameter, and use it with `from_parameter`.
+5. **Query Parameter Has No Effect on a Tile, or `Parameter '...' missing`**: The XYZ tile endpoint reads only the parameters that the service declares in `parameters`. A query parameter that is not declared is ignored, and a graph that uses it with `from_parameter` fails with a `Parameter '...' missing` error. Declare the parameter, with a `default` if a tile without the query parameter must still render. See the [migration guide](migration-xyz-query-parameters.md).
 
 ### Debugging
 
