@@ -197,6 +197,8 @@ To prevent resource exhaustion:
 
 The XYZ tile endpoint reads only the query parameters that a service declares, and it loads `load_collection` at the requested tile and the tile size of the service. See [Parameter Management](parameter-management.md#get-servicesxyzservice_idtileszxy-xyz-tile-service).
 
+The `options` of `save_result` are limited to the parameters that `GET /file_formats` lists for the format. The size, the bands and the data type of the output always come from the data.
+
 ### Tile Request Cancellation
 
 When a map viewer aborts a tile (for example, when the user pans), the server stops the work for that tile at the next item read, and frees the worker thread. The server sees the abort only when the connection to it closes. If a reverse proxy is in front of the server, it must close the upstream connection when the client aborts. For nginx (and the NGINX Ingress Controller), `proxy_ignore_client_abort` must stay `off`, which is the default. See [ADR 0011](https://github.com/sentinel-hub/titiler-openeo/blob/main/docs/adr/0011-request-cancellation.md).

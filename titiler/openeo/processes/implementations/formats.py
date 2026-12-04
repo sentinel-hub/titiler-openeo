@@ -61,7 +61,13 @@ class OutputFormat:
     media_type: str
     encoders: Mapping[DataKind, Encoder]
     aliases: Tuple[str, ...] = ()
+    # The `options` that `save_result` accepts for this format, by name, with
+    # their JSON schema. `/file_formats` lists them.
     parameters: Mapping[str, Any] = field(default_factory=dict)
+    # The `parameters` that the encoder gives to the GDAL driver. The driver,
+    # the size, the bands, the data type and the georeferencing of the output
+    # always come from the data, never from the options.
+    driver_options: Tuple[str, ...] = ()
     # Accepted by `save_result`, but not listed in `/file_formats`.
     hidden: bool = False
     # The file extension. A format with an extension is sent as a file
@@ -90,6 +96,67 @@ class OutputFormat:
             "gis_data_types": self.gis_data_types,
             "parameters": dict(self.parameters),
         }
+
+    def check_options(self, options: Dict) -> Dict:
+        """Return the options of `save_result`, checked against `parameters`.
+
+        An option with the value `None` is not set.
+
+        Raises:
+            ProcessParameterInvalid: for an option that the format does not
+                have, or a value that its schema does not allow.
+        """
+        checked = {
+            name: _check_option(self, name, value) for name, value in options.items()
+        }
+        return {name: value for name, value in checked.items() if value is not None}
+
+    def get_driver_options(self, options: Dict) -> Dict:
+        """Return the options that are given to the GDAL driver."""
+        return {name: options[name] for name in self.driver_options if name in options}
+
+
+_JSON_TYPES: Dict[str, Tuple[type, ...]] = {
+    "string": (str,),
+    "integer": (int,),
+    "number": (int, float),
+    "boolean": (bool,),
+}
+
+
+def _check_option(fmt: OutputFormat, name: str, value: Any) -> Any:
+    """Return the value of one `save_result` option, if its schema allows it."""
+    schema = fmt.parameters.get(name)
+    if schema is None:
+        supported = ", ".join(fmt.parameters) or "none"
+        raise ProcessParameterInvalid(
+            f"Parameter 'options' in process 'save_result': option '{name}' is not "
+            f"supported for the output format '{fmt.name}'. Supported options: {supported}."
+        )
+
+    if value is None:
+        return None
+
+    expected = _JSON_TYPES[schema["type"]]
+    # In Python a boolean is an integer too.
+    valid = isinstance(value, expected) and (
+        bool in expected or not isinstance(value, bool)
+    )
+    if valid and "enum" in schema:
+        # Not case-sensitive, like the name of the format.
+        by_name = {item.lower(): item for item in schema["enum"]}
+        valid = value.lower() in by_name
+        value = by_name.get(value.lower(), value)
+    if valid and "minimum" in schema:
+        valid = value >= schema["minimum"]
+    if valid and "maximum" in schema:
+        valid = value <= schema["maximum"]
+    if not valid:
+        raise ProcessParameterInvalid(
+            f"Parameter 'options' in process 'save_result': invalid value for the "
+            f"option '{name}' of the output format '{fmt.name}'."
+        )
+    return value
 
 
 @lru_cache(maxsize=None)
@@ -268,7 +335,7 @@ def _encode_geotiff(data: Any, fmt: OutputFormat, options: Dict) -> bytes:
     render_kwargs: Dict[str, Any] = {"add_mask": False}
     if nodata is not None:
         render_kwargs["nodata"] = nodata
-    render_kwargs.update(opts)
+    render_kwargs.update(fmt.get_driver_options(opts))
 
     return image_data.render(img_format="GTIFF", **render_kwargs)
 
@@ -287,7 +354,9 @@ def _encode_image(data: Any, fmt: OutputFormat, options: Dict) -> bytes:
         else:
             image_data.array = image_data.array.astype("uint8")
 
-    return image_data.render(img_format=fmt.name.lower(), **options)
+    return image_data.render(
+        img_format=fmt.name.lower(), **fmt.get_driver_options(options)
+    )
 
 
 def _to_json_safe(obj: Any) -> Any:
@@ -700,8 +769,16 @@ OUTPUT_FORMATS: Tuple[OutputFormat, ...] = (
                 "description": _DATATYPE_DESCRIPTION,
                 "enum": ["byte"],
                 "default": "byte",
-            }
+            },
+            "quality": {
+                "type": "integer",
+                "description": "The quality of the JPEG compression.",
+                "minimum": 1,
+                "maximum": 100,
+                "default": 75,
+            },
         },
+        driver_options=("quality",),
     ),
     OutputFormat(
         name="PNG",
@@ -715,8 +792,16 @@ OUTPUT_FORMATS: Tuple[OutputFormat, ...] = (
                 "description": _DATATYPE_DESCRIPTION,
                 "enum": ["byte", "uint16"],
                 "default": "byte",
-            }
+            },
+            "zlevel": {
+                "type": "integer",
+                "description": "The level of the DEFLATE compression.",
+                "minimum": 1,
+                "maximum": 9,
+                "default": 6,
+            },
         },
+        driver_options=("zlevel",),
     ),
     OutputFormat(
         name="GTiff",
@@ -739,8 +824,19 @@ OUTPUT_FORMATS: Tuple[OutputFormat, ...] = (
                     "float64",
                 ],
                 "default": "byte",
-            }
+            },
+            "nodata": {
+                "type": "number",
+                "description": "The no-data value. By default, it is set from the mask of the data.",
+            },
+            "compress": {
+                "type": "string",
+                "description": "The compression of the file.",
+                "enum": ["none", "deflate", "lzw", "packbits", "zstd"],
+                "default": "none",
+            },
         },
+        driver_options=("compress",),
     ),
     OutputFormat(
         name="JSON",
@@ -893,7 +989,7 @@ def encode(data: Any, format: str, options: Optional[Dict] = None) -> SaveResult
         # These encoders write a GeoJSON FeatureCollection (EPSG:4326).
         data = data.to_feature_collection()
     return SaveResultData(
-        data=encoder(data, fmt, dict(options or {})),
+        data=encoder(data, fmt, fmt.check_options(dict(options or {}))),
         media_type=fmt.media_type,
         filename=f"result.{fmt.extension}" if fmt.extension else None,
     )
