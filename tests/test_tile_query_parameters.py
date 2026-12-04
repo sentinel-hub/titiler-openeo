@@ -13,7 +13,7 @@ from rasterio.transform import from_bounds
 from shapely.geometry import box, mapping
 
 import titiler.openeo.stacapi as stacapi
-from titiler.openeo.errors import ProcessParameterInvalid
+from titiler.openeo.errors import OutputLimitExceeded, ProcessParameterInvalid
 from titiler.openeo.stacapi import LoadCollection, LoadStac, _validate_tile_buffer
 
 GEOTIFF = "image/tiff; application=geotiff"
@@ -372,6 +372,23 @@ def test_load_stac_reads_a_string_tile_buffer_as_a_number(monkeypatch, max_pixel
         tile_buffer="1e1",
     )
     assert reads[-1]["buffer"] == 10.0
+
+
+def test_load_stac_pixel_limit_counts_tile_buffer(monkeypatch, max_pixels):
+    """A 100 x 100 read with a buffer of 10 is 120 x 120 pixels."""
+    max_pixels(110 * 110)
+    item = pystac.Item.from_dict(stac_item(shape=(100, 100)))
+    monkeypatch.setattr(LoadStac, "_load_stac_object", lambda self, url: item)
+    monkeypatch.setattr(stacapi, "mosaic_reader", lambda *a, **k: ("image", None))
+    args = {
+        "url": "https://stac.public.test/item.json",
+        "bands": ["B01"],
+        "width": 100,
+        "height": 100,
+    }
+    assert LoadStac().load_stac(**args) == "image"
+    with pytest.raises(OutputLimitExceeded, match="120x120 pixels"):
+        LoadStac().load_stac(**args, tile_buffer=10)
 
 
 def test_tile_buffer_query_string_spelled_as_an_exponent(app_with_auth, world):
