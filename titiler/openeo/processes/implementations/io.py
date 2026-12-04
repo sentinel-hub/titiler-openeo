@@ -22,6 +22,10 @@ from .vector_model import VectorCube
 __all__ = ["save_result", "SaveResultData", "load_url"]
 
 
+def _unsigned(href: str) -> str:
+    return href
+
+
 def load_url(
     url: str, format: Optional[str] = None, options: Optional[Dict] = None
 ) -> Union[RasterStack, VectorCube]:
@@ -39,11 +43,11 @@ def load_url(
         A raster data cube, or a vector data cube for a vector format.
 
     Raises:
-        ProcessParameterInvalid: For a raster, if the URL is not an http(s)
-            URL to a public host (`urlguard.check_url`), redirects to one that
-            is not, or is not a GeoTIFF (`urlguard.open_caller_raster`). For a
-            vector format, if the URL is not an http(s) URL
-            (`vector_io.check_url`).
+        ProcessParameterInvalid: If the URL is not an http(s) URL to a public
+            host (`urlguard.check_url`) or redirects to one that is not; for a
+            raster, if it is not a GeoTIFF (`urlguard.open_caller_raster`);
+            for a vector format, if the files are larger than
+            `max_vector_download_bytes` in all.
         OutputLimitExceeded: If the COG's width times height is above the
             pixel limit
         FormatUnsuitable: If the file can't be read in the vector format, or
@@ -60,9 +64,11 @@ def load_url(
 
     fmt = get_input_format(format) if format else None
     if fmt is not None and fmt.reader is not None:
-        check_vector_url(url)
+        check_vector_url(url)  # The vector formats' message for another scheme.
+        check_url(url)
+        # The reader signs each file it fetches: a `.shp` has files next to it.
         signer = get_signer(signer_key)
-        return fmt.reader(url, signer(url) if signer else url, dict(options or {}))
+        return fmt.reader(url, signer or _unsigned, dict(options or {}))
 
     check_url(url)
 

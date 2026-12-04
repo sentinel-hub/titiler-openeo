@@ -443,9 +443,9 @@ class ProcessingSettings(BaseSettings):
     # edge (5 million: about 4 s and 600 MB).
     max_vectorize_edges: int = 5_000_000
 
-    # Maximum size in bytes of a vector file that load_url downloads in full
-    # (GeoJSON, GeoParquet). GPKG, FlatGeobuf and Shapefile are read with
-    # range requests and are limited by max_vector_features only.
+    # Maximum bytes of the vector files that one load_url downloads, in every
+    # vector format: the file and the files next to a `.shp` together, and
+    # the files unzipped from an archive.
     max_vector_download_bytes: int = 256 * 1024 * 1024
 
     # Free a process-graph node's intermediate data as soon as every consumer of

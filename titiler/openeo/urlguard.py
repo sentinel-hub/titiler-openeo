@@ -53,6 +53,7 @@ __all__ = [
     "CheckedFetcher",
     "ITEM_CALLER_SUPPLIED",
     "PermanentReadError",
+    "TooLarge",
     "caller_deadline",
     "check_url",
     "checked_signer",
@@ -241,6 +242,10 @@ class _OverLimit(ProcessParameterInvalid):
     """A caller's server answered too slowly, or too much."""
 
 
+class TooLarge(_OverLimit):
+    """A caller's server answered more bytes than the read allows."""
+
+
 class _Deadline:
     """Shuts down the sockets of a request still running ``seconds`` after it
     started, which wakes a read blocked on a server that sends slowly."""
@@ -319,9 +324,9 @@ def _watch(sock: Optional[socket.socket]) -> None:
         deadline.watch(sock)
 
 
-def _read_capped(response: Response) -> bytes:
-    """The body of ``response``, refused past `caller_max_bytes`."""
-    limit = _settings.caller_max_bytes
+def _read_capped(response: Response, limit: Optional[int] = None) -> bytes:
+    """The body of ``response``, refused past ``limit`` (`caller_max_bytes`)."""
+    limit = _settings.caller_max_bytes if limit is None else limit
     chunks, size = [], 0
     # A response that is already read (`_content`) has no stream left.
     body = (
@@ -333,7 +338,7 @@ def _read_capped(response: Response) -> bytes:
         size += len(chunk)
         if size > limit:
             response.close()
-            raise _OverLimit(
+            raise TooLarge(
                 f"An answer from a caller-supplied URL is larger than {limit} bytes."
             )
         chunks.append(chunk)
@@ -437,7 +442,8 @@ class CheckedAdapter(HTTPAdapter):
                 response = super().send(
                     request, True, timeout, verify, cert, proxies={}
                 )
-                if not stream:
+                # requests reads a redirect's body whole, even when streaming.
+                if not stream or response.is_redirect:
                     response._content = _read_capped(response)
                 return response
         except _Refused:
@@ -546,15 +552,17 @@ class CheckedFetcher:
     Its errors do not name ``href``: it may carry a signer's credential.
     """
 
-    def fetch(self, href: str) -> bytes:
-        """Return the bytes at ``href``."""
+    def fetch(self, href: str, max_bytes: Optional[int] = None) -> bytes:
+        """Return the bytes at ``href``: `TooLarge` past ``max_bytes``
+        (`caller_max_bytes` if None)."""
         try:
             with caller_deadline():
                 response = _checked_session().get(
-                    href, timeout=_settings.caller_timeout
+                    href, stream=max_bytes is not None, timeout=_settings.caller_timeout
                 )
-                response.raise_for_status()
-                return response.content
+                with response:
+                    response.raise_for_status()
+                    return _read_capped(response, max_bytes)
         except _OverLimit:
             raise
         except _REFUSALS:

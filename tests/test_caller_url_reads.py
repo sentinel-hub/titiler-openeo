@@ -12,6 +12,8 @@ import socket
 import ssl
 import threading
 import time
+import urllib.request
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -37,12 +39,15 @@ from rio_tiler.io.base import BaseReader
 from titiler.openeo import reader as reader_module
 from titiler.openeo import stacapi, urlguard
 from titiler.openeo.errors import (
+    FormatUnsuitable,
     NoDataAvailable,
     OutputLimitExceeded,
     ProcessParameterInvalid,
     STACLoadError,
 )
 from titiler.openeo.processes.implementations import io as io_module
+from titiler.openeo.processes.implementations.formats import encode
+from titiler.openeo.processes.implementations.vector_model import VectorCube
 from titiler.openeo.reader import OpenEOReader, SimpleSTACReader, caller_pixel_budget
 from titiler.openeo.signing import ITEM_SIGNER_KEY, signer_for_item
 from titiler.openeo.stacapi import (
@@ -1076,6 +1081,15 @@ def test_an_oversized_answer_is_refused(serve, limits, handle, read):
     assert base not in excinfo.value.message
 
 
+def test_a_streamed_read_counts_a_redirect_body_against_the_limit(serve, limits):
+    target, _ = serve(lambda h: answer(h, 200, b"{}"))
+    base, _ = serve(
+        lambda h: answer(h, 302, b" " * 2000, [("Location", f"{target}/a.json")])
+    )
+    with pytest.raises(urlguard.TooLarge, match="1000 bytes"):
+        urlguard.CheckedFetcher().fetch(f"{base}/a.json", max_bytes=10_000)
+
+
 def test_an_answer_within_the_size_is_read(serve, limits):
     base, _ = serve(lambda h: answer(h, 200, b'{"a": 1}'))
     assert _read_json(f"{base}/a.json") == {"a": 1}
@@ -1830,3 +1844,225 @@ def test_a_load_stac_service_without_an_extent_is_refused(app_with_auth, stage):
     assert response.status_code == 422, response.text
     assert response.json()["code"] == "InvalidProcessGraph"
     assert "spatial_extent" in response.json()["message"]
+
+
+# --- The vector formats of `load_url`
+
+VECTOR_FILES = [
+    ("GeoJSON", "a.geojson"),
+    ("GeoParquet", "a.parquet"),
+    ("GPKG", "a.gpkg"),
+    ("FlatGeobuf", "a.fgb"),
+    ("ESRI Shapefile", "a.shp.zip"),
+    ("ESRI Shapefile", "a.shp"),
+]
+
+
+def vector_file(fmt) -> bytes:
+    """One point, in ``fmt`` (a Shapefile as a zip archive)."""
+    cube = VectorCube(
+        geometries=[{"type": "Point", "coordinates": [1.0, 2.0]}],
+        crs=CRS.from_epsg(4326),
+        properties=[{"n": 1}],
+    )
+    return encode(cube, fmt).data
+
+
+def shapefile_routes() -> dict:
+    """The files of a Shapefile, as `routes` paths ``/a.shp``, ``/a.shx``..."""
+    archive = zipfile.ZipFile(io.BytesIO(vector_file("ESRI Shapefile")))
+    return {"/a" + Path(name).suffix: archive.read(name) for name in archive.namelist()}
+
+
+def vector_routes(fmt, name) -> dict:
+    if name == "a.shp":
+        return shapefile_routes()
+    return {f"/{name}": vector_file(fmt)}
+
+
+def vrt(location) -> bytes:
+    """An OGR VRT whose layer GDAL reads from ``location``."""
+    return (
+        '<OGRVRTDataSource><OGRVRTLayer name="a">'
+        f"<SrcDataSource>/vsicurl/{location}</SrcDataSource>"
+        "</OGRVRTLayer></OGRVRTDataSource>"
+    ).encode()
+
+
+def zipped(files) -> bytes:
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as z:
+        for name, data in files.items():
+            z.writestr(name, data)
+    return archive.getvalue()
+
+
+@pytest.fixture
+def gdal_http_timeout(monkeypatch):
+    """Without the guard GDAL reads over HTTP, holding the GIL, so the test
+    server cannot answer: let it give up soon."""
+    monkeypatch.setenv("GDAL_HTTP_TIMEOUT", "2")
+    monkeypatch.setenv("GDAL_HTTP_MAX_RETRY", "0")
+
+
+@pytest.mark.parametrize("fmt, name", VECTOR_FILES[2:])
+def test_a_gdal_vector_file_is_read_through_checked_requests_each_signed(
+    serve, monkeypatch, fmt, name
+):
+    monkeypatch.setattr(
+        io_module, "get_signer", lambda key: lambda href: f"{href}?{SECRET}"
+    )
+    base, seen = serve(routes(vector_routes(fmt, name)))
+    cube = io_module.load_url(f"{base}/{name}", fmt)
+    assert [p["n"] for p in cube.properties] == [1]
+    paths = sorted(s.path for s in seen)
+    assert paths == sorted(f"{p}?{SECRET}" for p in vector_routes(fmt, name))
+
+
+@pytest.mark.parametrize("fmt, name", VECTOR_FILES)
+def test_a_vector_url_to_a_non_public_host_is_refused_before_any_request(
+    serve, gdal_http_timeout, fmt, name
+):
+    base, seen = serve(routes(vector_routes(fmt, name)), public=False)
+    with pytest.raises(ProcessParameterInvalid):
+        io_module.load_url(f"{base}/{name}", fmt)
+    assert seen == []
+
+
+@pytest.mark.parametrize("fmt, name", [("GeoJSON", "a.geojson"), ("GPKG", "a.gpkg")])
+def test_a_vector_redirect_to_an_internal_host_is_not_followed(
+    serve, gdal_http_timeout, monkeypatch, fmt, name
+):
+    monkeypatch.setattr(
+        io_module, "get_signer", lambda key: lambda href: f"{href}?{SECRET}"
+    )
+    internal, internal_seen = serve(routes(vector_routes(fmt, name)), public=False)
+    base, _ = serve(routes({f"/{name}": f"{internal}/{name}"}))
+    with pytest.raises(ProcessParameterInvalid) as excinfo:
+        io_module.load_url(f"{base}/{name}", fmt)
+    assert internal_seen == []
+    assert SECRET not in excinfo.value.message
+
+
+def test_a_shp_whose_sidecar_redirects_to_an_internal_host_is_refused(
+    serve, gdal_http_timeout
+):
+    files = shapefile_routes()
+    internal, internal_seen = serve(routes(files), public=False)
+    base, _ = serve(routes({**files, "/a.shx": f"{internal}/a.shx"}))
+    with pytest.raises(ProcessParameterInvalid):
+        io_module.load_url(f"{base}/a.shp", "ESRI Shapefile")
+    assert internal_seen == []
+
+
+@pytest.mark.parametrize(
+    "fmt, name",
+    [("GPKG", "a.gpkg"), ("FlatGeobuf", "a.fgb"), ("ESRI Shapefile", "a.shp")],
+)
+def test_the_vector_download_limit_counts_every_file_of_a_load_url(
+    serve, gdal_http_timeout, monkeypatch, fmt, name
+):
+    files = vector_routes(fmt, name)
+    base, _ = serve(routes(files))
+    size = sum(len(data) for data in files.values())
+    setting = "TITILER_OPENEO_PROCESSING_MAX_VECTOR_DOWNLOAD_BYTES"
+    monkeypatch.setenv(setting, str(size))
+    assert len(io_module.load_url(f"{base}/{name}", fmt)) == 1
+    monkeypatch.setenv(setting, str(size - 1))
+    with pytest.raises(ProcessParameterInvalid, match=f"larger than {size - 1} bytes"):
+        io_module.load_url(f"{base}/{name}", fmt)
+
+
+@pytest.mark.parametrize("fmt, name", [("GeoJSON", "a.geojson"), ("GPKG", "a.gpkg")])
+def test_vector_reads_use_no_proxy(serve, gdal_http_timeout, monkeypatch, fmt, name):
+    # `urlopen` reads the proxy variables once, when it first builds its opener.
+    monkeypatch.setattr(urllib.request, "_opener", None)
+    origin, origin_seen = serve(routes(vector_routes(fmt, name)))
+    proxy, proxy_seen = serve(lambda handler: answer(handler, 502))
+    for variable in ("HTTP_PROXY", "http_proxy"):
+        monkeypatch.setenv(variable, proxy)
+    for variable in ("NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(variable, raising=False)
+    assert len(io_module.load_url(f"{origin}/{name}", fmt)) == 1
+    assert origin_seen
+    assert proxy_seen == []
+
+
+@pytest.mark.parametrize(
+    "fmt, name, content",
+    [
+        ("GPKG", "a.gpkg", vrt),
+        ("FlatGeobuf", "a.fgb", vrt),
+        ("ESRI Shapefile", "a.zip", lambda at: zipped({"a.vrt": vrt(at)})),
+        ("ESRI Shapefile", "a.zip", lambda at: zipped({"a.shp": vrt(at)})),
+    ],
+    ids=["gpkg", "fgb", "vrt-in-zip", "vrt-as-shp-in-zip"],
+)
+def test_vector_content_that_names_other_locations_is_not_opened(
+    serve, gdal_http_timeout, fmt, name, content
+):
+    # A bare listening socket: GDAL holds the GIL while it reads, so a server
+    # thread could not record a request in time, but the kernel queues the
+    # connection.
+    with socket.socket() as internal:
+        internal.bind(("127.0.0.1", 0))
+        internal.listen()
+        internal.setblocking(False)
+        port = internal.getsockname()[1]
+        base, _ = serve(routes({f"/{name}": content(f"http://127.0.0.1:{port}/a")}))
+        with pytest.raises(FormatUnsuitable):
+            io_module.load_url(f"{base}/{name}", fmt)
+        with pytest.raises(BlockingIOError):
+            internal.accept()
+
+
+def geoparquet_with_crs(crs) -> bytes:
+    """One point in GeoParquet, with ``crs`` as the `crs` of its geometry column."""
+    from arro3.io import read_parquet, write_parquet
+
+    table = read_parquet(vector_file("GeoParquet")).read_all()
+    metadata = dict(table.schema.metadata)
+    geo = json.loads(metadata[b"geo"])
+    geo["columns"][geo["primary_column"]]["crs"] = crs
+    metadata[b"geo"] = json.dumps(geo).encode()
+    out = io.BytesIO()
+    write_parquet(table.with_schema(table.schema.with_metadata(metadata)), out)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize(
+    "crs",
+    [
+        lambda at, path: at,
+        lambda at, path: f"/vsicurl/{at}",
+        lambda at, path: {"type": "GeographicCRS", "name": f"/vsicurl/{at}"},
+        lambda at, path: str(path),
+    ],
+    ids=["url", "vsicurl", "projjson-naming-a-url", "local-file"],
+)
+def test_a_geoparquet_crs_that_names_other_locations_is_not_opened(
+    serve, gdal_http_timeout, tmp_path, crs
+):
+    local = tmp_path / "crs.wkt"
+    local.write_text(CRS.from_epsg(32631).to_wkt())
+    with socket.socket() as internal:
+        internal.bind(("127.0.0.1", 0))
+        internal.listen()
+        internal.setblocking(False)
+        port = internal.getsockname()[1]
+        data = geoparquet_with_crs(crs(f"http://127.0.0.1:{port}/crs", local))
+        base, _ = serve(routes({"/a.parquet": data}))
+        with pytest.raises(FormatUnsuitable, match="`crs`"):
+            io_module.load_url(f"{base}/a.parquet", "GeoParquet")
+        with pytest.raises(BlockingIOError):
+            internal.accept()
+
+
+def test_a_geoparquet_crs_as_projjson_or_code_is_read(serve):
+    from pyproj import CRS as ProjCRS
+
+    for crs in (ProjCRS.from_epsg(32631).to_json_dict(), "EPSG:32631"):
+        base, _ = serve(routes({"/a.parquet": geoparquet_with_crs(crs)}))
+        assert io_module.load_url(
+            f"{base}/a.parquet", "GeoParquet"
+        ).crs == CRS.from_epsg(32631)
