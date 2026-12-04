@@ -423,7 +423,7 @@ def _validate_tile_buffer(tile_buffer: Any, process_id: str) -> Optional[float]:
         return None
     max_tile_buffer = processing_settings.max_tile_buffer
     try:
-        value = float(tile_buffer)
+        value = None if isinstance(tile_buffer, bool) else float(tile_buffer)
     except (TypeError, ValueError):
         value = None
     if value is None or not 0 <= value <= max_tile_buffer:

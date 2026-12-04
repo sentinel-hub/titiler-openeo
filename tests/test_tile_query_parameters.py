@@ -309,6 +309,13 @@ def test_tile_buffer_is_a_float_in_range_or_refused(value, expected):
         assert isinstance(result, float)
 
 
+@pytest.mark.parametrize("value", [True, False])
+def test_tile_buffer_refuses_a_boolean(value):
+    """A boolean is not a number of pixels, although ``float(True)`` is 1.0."""
+    with pytest.raises(ProcessParameterInvalid):
+        _validate_tile_buffer(value, "load_collection")
+
+
 def _world_item(tmp_path):
     """An item over a local world raster."""
     path = geotiff(tmp_path / "world.tif", bounds=(-180, -85, 180, 85))
