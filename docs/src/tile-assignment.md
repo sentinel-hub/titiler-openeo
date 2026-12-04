@@ -99,16 +99,27 @@ The tile assignment process is defined with the following JSON schema:
       "enum": ["claim", "release", "submit", "force-release"],
       "required": true
     },
-    "user_id": {
-      "description": "User identifier for tile assignment",
+    "service_id": {
+      "description": "Ignored. Kept so existing graphs keep working",
       "type": "string",
-      "required": true
+      "required": false
+    },
+    "user_id": {
+      "description": "Ignored. Kept so existing graphs keep working",
+      "type": "string",
+      "required": false
     },
   }
 }
 ```
 
-Because `user_id` is defined with `"type": "string"`, when using `from_parameter: "_openeo_user"`, it will automatically extract just the user ID from the User object.
+The process always acts for the authenticated user of the request (the `user_id` of the `_openeo_user` parameter the server injects). A `user_id` argument is ignored, so a graph cannot claim, release, submit or update a tile for someone else. A request without an authenticated user is refused with `AuthenticationRequired` (401).
+
+Rows are kept under the id of the XYZ service whose tile is rendered, which the server injects as `_openeo_service_id`. A `service_id` argument is ignored, so a graph cannot read or change the tiles of another service. `tile_assignment` and `tiles_summary` only run in the tiles of an XYZ service: in a graph sent to `POST /result` they are refused (400). Parameters whose name starts with `_openeo_` are set by the server only, never from the query string or from a parameter default declared in the graph.
+
+`tiles_summary` lists the tiles of every user of the service, so it also needs an authenticated user (401 otherwise), even on a public service.
+
+Rows stored before this change are keyed by the `service_id` the graph chose. When that label is not the id of the service, these rows are no longer reachable through the processes.
 
 ## Access Control
 
@@ -130,8 +141,29 @@ Here's an example of using the tile assignment process in a service:
         "x_range": [1000, 1010],
         "y_range": [2000, 2010],
         "stage": "claim",
-        "user_id": "user123"
-      }
+        "store": {
+          "from_parameter": "_openeo_tile_store"
+        }
+      },
+      "result": true
+    }
+  }
+}
+```
+
+To show the progress of all its users, the same service can return `tiles_summary` (a separate service sees only its own rows):
+
+```json
+{
+  "process_graph": {
+    "summary1": {
+      "process_id": "tiles_summary",
+      "arguments": {
+        "store": {
+          "from_parameter": "_openeo_tile_store"
+        }
+      },
+      "result": true
     }
   }
 }
