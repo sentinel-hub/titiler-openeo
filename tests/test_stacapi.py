@@ -7,7 +7,7 @@ from openeo_pg_parser_networkx.pg_schema import BoundingBox, TemporalInterval
 from pystac import Item
 from rio_tiler.models import ImageData
 
-from titiler.openeo.errors import OutputLimitExceeded
+from titiler.openeo.errors import OutputLimitExceeded, ProcessParameterInvalid
 from titiler.openeo.reader import SimpleSTACReader
 from titiler.openeo.settings import ProcessingSettings
 from titiler.openeo.stacapi import LoadCollection, LoadStac, stacApiBackend
@@ -619,3 +619,64 @@ def test_load_stac_geojson_spatial_extent_invalid(monkeypatch):
             url="https://example.com/item.json",
             spatial_extent={"type": "Point", "coordinates": [0, 0]},
         )
+
+
+def _fail_on_read(*args, **kwargs):
+    raise AssertionError("The catalogue must not be read")
+
+
+EXTENT = BoundingBox(west=0, south=0, east=1, north=1, crs="EPSG:4326")
+
+
+@pytest.fixture
+def one_item_loader(monkeypatch):
+    monkeypatch.setattr("titiler.openeo.reader.SimpleSTACReader", MockReader)
+    item = Item.from_dict(_stac_item_dict("2021-01-01T00:00:00Z"))
+    monkeypatch.setattr(LoadCollection, "_get_items", lambda *a, **k: [item])
+    return LoadCollection(stac_api=stacApiBackend(url="https://example.com"))
+
+
+@pytest.mark.parametrize("tile_buffer", [-1, 65, float("nan")])
+@pytest.mark.parametrize("kind", ["load_collection", "load_stac"])
+def test_tile_buffer_out_of_range_is_refused_before_reading(
+    monkeypatch, kind, tile_buffer
+):
+    monkeypatch.setattr(LoadCollection, "_get_items", _fail_on_read)
+    monkeypatch.setattr(LoadStac, "_load_stac_object", _fail_on_read)
+    size = {"width": 256, "height": 256, "tile_buffer": tile_buffer}
+    with pytest.raises(ProcessParameterInvalid, match="tile_buffer"):
+        if kind == "load_collection":
+            LoadCollection(
+                stac_api=stacApiBackend(url="https://example.com")
+            ).load_collection(id="test", spatial_extent=EXTENT, **size)
+        else:
+            LoadStac().load_stac(url="https://example.com/item.json", **size)
+
+
+def test_load_collection_tile_buffer_limit_setting(monkeypatch, one_item_loader):
+    """The maximum tile buffer is the `max_tile_buffer` setting."""
+    assert ProcessingSettings().max_tile_buffer == 64
+    args = {"id": "test", "spatial_extent": EXTENT, "bands": ["B01"]}
+    args |= {"width": 256, "height": 256, "tile_buffer": 3}
+    assert len(one_item_loader.load_collection(**args)) == 1
+
+    monkeypatch.setattr(
+        "titiler.openeo.stacapi.processing_settings",
+        ProcessingSettings(max_tile_buffer=2),
+    )
+    with pytest.raises(ProcessParameterInvalid, match="between 0 and 2 pixels"):
+        one_item_loader.load_collection(**args)
+
+
+def test_load_collection_pixel_threshold_counts_tile_buffer(
+    monkeypatch, one_item_loader
+):
+    monkeypatch.setattr(
+        "titiler.openeo.stacapi.processing_settings",
+        ProcessingSettings(max_pixels=1_000_000),
+    )
+    args = {"id": "test", "spatial_extent": EXTENT, "bands": ["B01"]}
+    args |= {"width": 990, "height": 990}
+    assert len(one_item_loader.load_collection(**args)) == 1
+    with pytest.raises(OutputLimitExceeded, match="1010x1010 pixels"):
+        one_item_loader.load_collection(**args, tile_buffer=10)

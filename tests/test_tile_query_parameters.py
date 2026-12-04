@@ -8,12 +8,15 @@ import numpy
 import pystac
 import pytest
 import rasterio
+from openeo_pg_parser_networkx.pg_schema import BoundingBox
 from rasterio.transform import from_bounds
 from shapely.geometry import box, mapping
 
 import titiler.openeo.stacapi as stacapi
-from titiler.openeo.stacapi import LoadCollection
+from titiler.openeo.errors import ProcessParameterInvalid
+from titiler.openeo.stacapi import LoadCollection, LoadStac, _validate_tile_buffer
 
+GEOTIFF = "image/tiff; application=geotiff"
 TILE = "tiles/2/1/1"
 
 SERVICE = {
@@ -167,3 +170,229 @@ def test_tile_parameters_come_from_the_tile(app_with_auth, reads):
     assert response.status_code == 200, response.text
     assert reads == expected_reads
     assert response.content == expected.content
+
+
+def test_tile_buffer_parameter_is_limited(app_with_auth, reads):
+    """A service can declare the tile buffer as a parameter; its limit applies."""
+    service = _service(
+        [{"name": "tile_buffer", "schema": {"type": "integer"}, "default": 0}],
+        tile_buffer={"from_parameter": "tile_buffer"},
+    )
+    service_id = _create(app_with_auth, service)
+
+    response = _get(app_with_auth, service_id, "?tile_buffer=2")
+    assert response.status_code == 200, response.text
+    assert reads[-1]["buffer"] == 2
+    assert _size(response) == ("PNG", 260, 260)
+    reads.clear()
+
+    response = _get(app_with_auth, service_id, "?tile_buffer=65")
+    assert response.status_code == 400
+    assert "tile_buffer" in response.text
+    assert reads == []
+
+
+# --- A tile buffer is a number, also when a query string spells it
+
+
+@pytest.fixture
+def max_pixels(monkeypatch):
+    def set_limit(value: int) -> None:
+        monkeypatch.setenv("TITILER_OPENEO_PROCESSING_MAX_PIXELS", str(value))
+        monkeypatch.setattr(stacapi.processing_settings, "max_pixels", value)
+
+    return set_limit
+
+
+def geotiff(path, size=64, count=1, value=7, bounds=(0, 0, 1, 1), block=16) -> str:
+    with rasterio.open(
+        path,
+        "w",
+        driver="GTiff",
+        width=size,
+        height=size,
+        count=count,
+        dtype="uint8",
+        crs="EPSG:4326",
+        transform=from_bounds(*bounds, size, size),
+        tiled=True,
+        blockxsize=block,
+        blockysize=block,
+    ) as dst:
+        dst.write(numpy.full((count, size, size), value, dtype="uint8"))
+    return str(path)
+
+
+def stac_item(
+    assets=None,
+    *,
+    href="https://data.public.test/b01.tif",
+    collection="c",
+    version="1.0.0",
+    links=(),
+    properties=None,
+    shape=None,
+    item_id="item",
+) -> dict:
+    """A STAC item dict over [0, 0, 1, 1]; ``shape`` adds `proj:*`."""
+    props = {"datetime": "2021-01-01T00:00:00Z", **(properties or {})}
+    extensions = []
+    if shape is not None:
+        extensions = ["https://stac-extensions.github.io/projection/v1.1.0/schema.json"]
+        props.update(
+            {
+                "proj:epsg": 4326,
+                "proj:shape": list(shape),
+                "proj:transform": [1 / shape[1], 0, 0, 0, -1 / shape[0], 1],
+            }
+        )
+    return {
+        "type": "Feature",
+        "stac_version": version,
+        "stac_extensions": extensions,
+        "id": item_id,
+        "collection": collection,
+        "bbox": [0, 0, 1, 1],
+        "geometry": {
+            "type": "Polygon",
+            "coordinates": [[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]],
+        },
+        "properties": props,
+        "assets": assets or {"B01": {"href": href, "type": GEOTIFF}},
+        "links": list(links),
+    }
+
+
+def process(node, fmt="GTiff", parameters=None):
+    body = {
+        "process_graph": {
+            "load": node,
+            "save": {
+                "process_id": "save_result",
+                "arguments": {"data": {"from_node": "load"}, "format": fmt},
+                "result": True,
+            },
+        }
+    }
+    if parameters is not None:
+        body["parameters"] = parameters
+    return body
+
+
+def create_service(client, node, parameters=None) -> str:
+    service = {"process": process(node, "png", parameters), "type": "xyz"}
+    response = client.post("/services", json={**service, "configuration": {}})
+    assert response.status_code == 201, response.text
+    return response.headers["location"].split("/")[-1]
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        ("64", 64.0),
+        ("1e1", 10.0),
+        (3, 3.0),
+        ("abc", None),
+        ("nan", None),
+        ("1e3", None),
+        ("-1", None),
+        ([1], None),
+    ],
+)
+def test_tile_buffer_is_a_float_in_range_or_refused(value, expected):
+    if expected is None:
+        with pytest.raises(ProcessParameterInvalid):
+            _validate_tile_buffer(value, "load_collection")
+    else:
+        result = _validate_tile_buffer(value, "load_collection")
+        assert result == expected
+        assert isinstance(result, float)
+
+
+def _world_item(tmp_path):
+    """An item over a local world raster."""
+    path = geotiff(tmp_path / "world.tif", bounds=(-180, -85, 180, 85))
+    ring = [[-180, -85], [180, -85], [180, 85], [-180, 85], [-180, -85]]
+    document = stac_item({"data": {"href": path, "type": GEOTIFF}})
+    return pystac.Item.from_dict(
+        {
+            **document,
+            "bbox": [-180, -85, 180, 85],
+            "geometry": {"type": "Polygon", "coordinates": [ring]},
+        }
+    )
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    """`load_collection` finds one world item; every mosaic read is recorded."""
+    item = _world_item(tmp_path)
+    monkeypatch.setattr(LoadCollection, "_get_items", lambda *args, **kwargs: [item])
+    calls, mosaic_reader = [], stacapi.mosaic_reader
+
+    def recording(items, reader, bbox, **kwargs):
+        calls.append(kwargs)
+        return mosaic_reader(items, reader, bbox, **kwargs)
+
+    monkeypatch.setattr(stacapi, "mosaic_reader", recording)
+    return calls
+
+
+@pytest.mark.parametrize("value, expected", [("64", 64.0), ("1e1", 10.0)])
+def test_load_collection_reads_a_string_tile_buffer_as_a_number(
+    world, max_pixels, value, expected
+):
+    """``"64"`` pads 2 x 64 pixels, not ``int("6464")``; ``"1e1"`` is 10."""
+    max_pixels(400 * 400)
+    stack = LoadCollection(stac_api=None).load_collection(
+        id="world",
+        spatial_extent=BoundingBox(west=0, south=0, east=10, north=10, crs=4326),
+        bands=["data"],
+        width=256,
+        height=256,
+        tile_buffer=value,
+    )
+    _ = stack.first
+    assert world[-1]["buffer"] == expected
+
+
+def test_load_stac_reads_a_string_tile_buffer_as_a_number(monkeypatch, max_pixels):
+    max_pixels(10**6)
+    item = pystac.Item.from_dict(stac_item())
+    monkeypatch.setattr(LoadStac, "_load_stac_object", lambda self, url: item)
+    reads = []
+    monkeypatch.setattr(
+        stacapi, "mosaic_reader", lambda *a, **k: reads.append(k) or ("image", None)
+    )
+    LoadStac().load_stac(
+        url="https://stac.public.test/item.json",
+        bands=["B01"],
+        width=100,
+        height=100,
+        tile_buffer="1e1",
+    )
+    assert reads[-1]["buffer"] == 10.0
+
+
+def test_tile_buffer_query_string_spelled_as_an_exponent(app_with_auth, world):
+    """``?tile_buffer=1e1`` reaches the process as a string; it reads as 10."""
+    node = {
+        "process_id": "load_collection",
+        "arguments": {
+            "id": "world",
+            "spatial_extent": {"west": 0, "south": 0, "east": 1, "north": 1},
+            "bands": ["data"],
+            "tile_buffer": {"from_parameter": "tile_buffer"},
+        },
+    }
+    parameters = [{"name": "tile_buffer", "schema": {}, "default": 0}]
+    service_id = create_service(app_with_auth, node, parameters)
+    response = app_with_auth.get(f"/services/xyz/{service_id}/{TILE}?tile_buffer=1e1")
+    assert response.status_code == 200, response.text
+    assert world[-1]["buffer"] == 10.0
+    assert _png_size(response) == (276, 276)
+
+
+def _png_size(response) -> tuple:
+    with rasterio.open(io.BytesIO(response.content)) as src:
+        return src.width, src.height
