@@ -34,6 +34,7 @@ from .models import openapi
 from .models import udp as udp_models
 from .models.auth import User
 from .processes.implementations.formats import encode_result, file_formats_document
+from .reader import caller_pixel_budget
 from .reader_requirements import plan_process_registry
 from .results_cache import make_results_cache
 from .services import ServicesStore, TileAssignmentStore, UdpStore
@@ -112,10 +113,10 @@ class EndpointsFactory(BaseFactory):
     default_services_file: Optional[str] = None
     cache_tiles_private: str = ApiSettings.model_fields["cache_tiles_private"].default
     cache_tile_errors: str = ApiSettings.model_fields["cache_tile_errors"].default
-    load_nodes_ids: List[str] = field(factory=lambda: ["load_collection"])
+    load_nodes_ids: List[str] = field(factory=lambda: ["load_collection", "load_stac"])
 
     def get_load_nodes(self, process_graph: Dict[str, Any]) -> List[Dict[str, Any]]:
-        """Find all `load_collection` processes"""
+        """Find the processes a tile loads at its own extent and size."""
         return [
             node
             for _, node in process_graph.items()
@@ -375,12 +376,10 @@ class EndpointsFactory(BaseFactory):
 
         load_nodes = self.get_load_nodes(process["process_graph"])
 
-        # Check that nodes have spatial-extent
-        assert all(
-            node["arguments"].get("spatial_extent") for node in load_nodes
-        ), "Invalid `load` process, Missing spatial_extent"
-        # Force size to tile size
+        # Force extent and size to the tile's, as service creation does, also
+        # for a service stored before `load_stac` was a load node.
         for node in load_nodes:
+            node["arguments"]["spatial_extent"] = {"from_parameter": "bounding_box"}
             node["arguments"]["width"] = tilesize
             node["arguments"]["height"] = tilesize
 
@@ -447,15 +446,19 @@ class EndpointsFactory(BaseFactory):
             # parameters=args,  # Use built-in parameter substitution instead of manual
         )
 
-        try:
-            img = pg_callable(named_parameters=parameters)
-        except NoDataAvailable as e:
-            if error_headers:
-                e.headers = error_headers  # type: ignore[attr-defined]
-            raise
+        # One pixel budget for the caller's rasters, also those read lazily
+        # while the result is encoded.
+        with caller_pixel_budget():
+            try:
+                img = pg_callable(named_parameters=parameters)
+            except NoDataAvailable as e:
+                if error_headers:
+                    e.headers = error_headers  # type: ignore[attr-defined]
+                raise
 
-        # A tile graph without `save_result` gets PNG, the format of web map tiles.
-        img = encode_result(img, raster_format="PNG")
+            # A tile graph without `save_result` gets PNG, the format of web
+            # map tiles.
+            img = encode_result(img, raster_format="PNG")
         return Response(img.data, media_type=img.media_type, headers=tile_headers)
 
     def register_routes(self):  # noqa: C901
@@ -1781,7 +1784,8 @@ class EndpointsFactory(BaseFactory):
                 parameters=process.get("parameters"),
                 results_cache=results_cache,
             )
-            result = encode_result(pg_callable(named_parameters=parameters))
+            with caller_pixel_budget():
+                result = encode_result(pg_callable(named_parameters=parameters))
 
             headers = (
                 {"Content-Disposition": f'attachment; filename="{result.filename}"'}
