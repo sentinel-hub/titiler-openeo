@@ -16,6 +16,7 @@ from openeo_pg_parser_networkx.pg_schema import BoundingBox
 from pystac import Item
 from rio_tiler.models import ImageData
 
+from titiler.openeo import urlguard
 from titiler.openeo.models.auth import User
 from titiler.openeo.signing import ITEM_SIGNER_KEY
 from titiler.openeo.stacapi import LoadCollection, LoadStac, stacApiBackend
@@ -175,9 +176,10 @@ def test_load_stac_stamps_a_single_item(monkeypatch):
     assert captured["items"][0]["properties"][ITEM_SIGNER_KEY] == PC_KEY
 
 
-def test_load_stac_passes_its_signer_to_the_delegate():
+def test_load_stac_passes_its_signer_to_the_delegate(monkeypatch):
     """A Collection/Catalog URL hands off to LoadCollection -- which must not
     silently lose the credential path."""
+    monkeypatch.setattr(urlguard, "_addresses", lambda host, port: ["93.184.215.14"])
     loader = LoadStac(signer_key=PC_KEY)
 
     captured = {}

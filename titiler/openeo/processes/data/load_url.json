@@ -1,7 +1,7 @@
 {
   "id": "load_url",
   "summary": "Load data from a URL",
-  "description": "Loads a file from a URL (supported protocols: HTTP and HTTPS).",
+  "description": "Loads a file from a URL (supported protocols: HTTP and HTTPS). The host must resolve only to public IP addresses: local paths, other URL schemes and hosts on loopback, private, link-local or other non-public networks are rejected with `ProcessParameterInvalid`, and so are redirects to them. A raster is read as a GeoTIFF (COG) only, from a server that answers HTTP range requests. These host checks apply to rasters: a vector format (GeoJSON, GeoParquet, GPKG, FlatGeobuf, ESRI Shapefile) accepts any HTTP or HTTPS URL.",
   "categories": [
     "cubes",
     "import"

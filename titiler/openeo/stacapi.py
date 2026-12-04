@@ -1,6 +1,7 @@
 """Stac API backend."""
 
 import logging
+import math
 from datetime import datetime
 from threading import Lock
 from typing import (
@@ -16,7 +17,7 @@ from typing import (
     Type,
     Union,
 )
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 import numpy
 import pyproj
@@ -33,6 +34,8 @@ from pystac import Collection, Item
 from pystac.extensions import datacube as dc
 from pystac.extensions import eo
 from pystac.extensions import item_assets as ia
+from pystac.serialization.identify import STACVersionID, identify_stac_object_type
+from pystac.utils import make_absolute_href
 from pystac_client import Client
 from pystac_client.exceptions import APIError
 from pystac_client.stac_api_io import StacApiIO
@@ -51,6 +54,7 @@ from .cancellation import raise_if_cancelled
 from .errors import (
     ItemsLimitExceeded,
     NoDataAvailable,
+    OpenEOException,
     OutputLimitExceeded,
     ProcessParameterInvalid,
     ResourceNotFound,
@@ -67,12 +71,20 @@ from .processes.implementations.spatial import _extract_geometries_from_mask
 from .processes.implementations.utils import _props_to_datetime, to_rasterio_crs
 from .reader import (
     SimpleSTACReader,
+    _check_pixel_limit,
     _estimate_output_dimensions,
     _item_datetime,
     _reader,
 )
 from .settings import CacheSettings, ProcessingSettings, PySTACSettings
 from .signing import stamp_signer_key
+from .urlguard import (
+    CheckedAdapter,
+    caller_deadline,
+    check_url,
+    is_caller_supplied,
+    stamp_caller_supplied,
+)
 
 pystac_settings = PySTACSettings()
 cache_config = CacheSettings()
@@ -434,11 +446,133 @@ def _validate_tile_buffer(tile_buffer: Any, process_id: str) -> Optional[float]:
     return value
 
 
+def _validate_caller_size(value: Any, name: str) -> Optional[int]:
+    """``value``, the `load_stac` ``width`` or ``height``: none, or a positive
+    integer (an int, or a float or string of one)."""
+    if value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        number = math.nan
+    if isinstance(value, bool) or not (number.is_integer() and number > 0):
+        raise ProcessParameterInvalid(
+            f"Parameter '{name}' in process 'load_stac' must be a positive integer"
+        )
+    return int(number)
+
+
 def _mask_outside_polygons(img: ImageData, polygons: List[Dict[str, Any]]) -> ImageData:
     """Set the pixels whose centre is outside the polygons to no data."""
     outside = compute_cutline_mask(polygons, img.width, img.height, img.bounds, img.crs)
     img.array[:, outside] = numpy.ma.masked
     return img
+
+
+class CallerStacApiIO(StacApiIO):
+    """`StacApiIO` for a catalogue the caller chose (`load_stac`).
+
+    Every href it reads -- the catalogue itself, the links the catalogue
+    returns (``search``, ``next``) and every redirect -- must pass
+    `check_url`. The parent would read an href that is not a URL as a local
+    file.
+    """
+
+    #: The endpoint, without query, of the last POST: the only one a link from
+    #: the caller's server (a POST ``next`` page) may POST to.
+    _posted: Optional[str] = None
+
+    def __init__(self, max_retries: Union[int, Retry, None] = None) -> None:
+        """Build the IO, sending every request through `CheckedAdapter`."""
+        if max_retries:
+            # Never wait as long as the caller's server asks (Retry-After).
+            max_retries = Retry.from_int(max_retries).new(
+                respect_retry_after_header=False
+            )
+        super().__init__(max_retries=max_retries)
+        # No proxy, `.netrc` credential or CA bundle from the environment.
+        self.session.trust_env = False
+        for prefix in ("http://", "https://"):
+            self.session.mount(prefix, CheckedAdapter(max_retries=max_retries or 0))
+
+    def update(
+        self,
+        headers: Optional[Dict[str, str]] = None,
+        parameters: Optional[Dict[str, Any]] = None,
+        request_modifier: Optional[Callable] = None,
+        timeout: Any = None,
+    ) -> None:
+        """Update the IO, keeping a timeout: `Client.open` passes ``None``."""
+        super().update(
+            headers,
+            parameters,
+            request_modifier,
+            timeout or pystac_settings.caller_timeout,
+        )
+
+    def read_text(self, source: Any, *args: Any, **kwargs: Any) -> str:
+        """Read ``source`` if `check_url` allows it."""
+        if isinstance(source, pystac.Link):
+            href = source.get_href(transform_href=False) or ""
+            check_url(href)
+            if source.to_dict().get("method") == "POST" and (
+                _endpoint(href) != self._posted
+            ):
+                raise ProcessParameterInvalid(
+                    f"Cannot follow the link to {href!r}: a POST link must go to "
+                    "the search endpoint."
+                )
+        else:
+            check_url(str(source))
+        return super().read_text(source, *args, **kwargs)
+
+    def request(
+        self,
+        href: str,
+        method: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+        parameters: Optional[Dict[str, Any]] = None,
+    ) -> str:
+        """Send a request, letting a refused redirect through as a 400.
+
+        ``headers`` come from a link the caller's server wrote and are not sent:
+        a Host header would reach another site behind the same public address.
+        """
+        if method == "POST":
+            self._posted = _endpoint(href)
+        try:
+            with caller_deadline():
+                return super().request(href, method=method, parameters=parameters)
+        except APIError as e:
+            # The parent turns every error into `APIError`, which the API
+            # answers with a 500.
+            if isinstance(e.__context__, OpenEOException):
+                raise e.__context__ from None
+            raise
+
+    def stac_object_from_dict(
+        self,
+        d: Dict[str, Any],
+        href: Any = None,
+        root: Any = None,
+        preserve_dict: bool = True,
+    ) -> pystac.STACObject:
+        """Build a STAC object, refusing a pre-1.0 Item: pystac merges its
+        collection into it, read through `pystac.StacIO.default()`, unchecked."""
+        version = d.get("stac_version")
+        if identify_stac_object_type(d) == pystac.STACObjectType.ITEM and (
+            version is None or not STACVersionID(version) > "0.9.0"
+        ):
+            raise ProcessParameterInvalid(
+                f"STAC Item version {version!r} is not supported; "
+                "load_stac reads STAC 1.0 and later."
+            )
+        return super().stac_object_from_dict(d, href, root, preserve_dict)
+
+
+def _endpoint(href: str) -> str:
+    """``href`` without its query and fragment."""
+    return urlsplit(href)._replace(query="", fragment="").geturl()
 
 
 @define
@@ -447,19 +581,31 @@ class stacApiBackend:
 
     url: str = field()
     exclude_collections: list = field(factory=list)
+
+    #: True for a catalogue the caller chose (`load_stac`) rather than the
+    #: operator: every request goes through `CallerStacApiIO` and every item
+    #: is marked so the reader checks its hrefs.
+    caller_supplied: bool = field(default=False)
+
     _client_cache: Client = field(default=None, init=False)
 
     @property
     def client(self) -> Client:
         """Return a PySTAC-Client."""
         if not self._client_cache:
-            stac_api_io = StacApiIO(
+            io_cls = CallerStacApiIO if self.caller_supplied else StacApiIO
+            stac_api_io = io_cls(
                 max_retries=Retry(
                     total=pystac_settings.retry,
                     backoff_factor=pystac_settings.retry_factor,
                 ),
             )
-            self._client_cache = Client.open(self.url, stac_io=stac_api_io)
+            client = Client.open(self.url, stac_io=stac_api_io)
+            if self.caller_supplied:
+                # The API's own root, not whatever its root link names: a
+                # caller's root link would be read, and need not be a Catalog.
+                client.set_root(client)
+            self._client_cache = client
         return self._client_cache
 
     def ping(self, timeout: float = 2.0) -> None:
@@ -988,10 +1134,10 @@ class LoadCollection:
         # is why the deployment's signing decision is applied here and nowhere
         # below: from this point on an item carries what the read path needs
         # (docs/adr/0005-asset-href-signing.md S2.2).
-        return [
-            stamp_signer_key(item, self.signer_key)
-            for item in self.stac_api.get_items(**query_params)
-        ]
+        items = self.stac_api.get_items(**query_params)
+        if self.stac_api.caller_supplied:
+            return [stamp_caller_supplied(item, self.signer_key) for item in items]
+        return [stamp_signer_key(item, self.signer_key) for item in items]
 
     def _handle_comparison_operator(
         self,
@@ -1513,6 +1659,17 @@ class LoadCollection:
             instant = _normalize_to_naive_utc(_item_datetime(item))
             items_by_date.setdefault(instant, []).append(item)
 
+        if any(is_caller_supplied(item) for item in items):
+            # Every date and requested band counts, also one the caller's STAC
+            # gives no resolution for.
+            _check_pixel_limit(
+                width,
+                height,
+                len(items_by_date),
+                len(bands) if bands else 1,
+                tile_buffer=tile_buffer,
+            )
+
         tasks = [
             self._date_task(
                 _item_datetime(date_items[0]).isoformat(),
@@ -1566,10 +1723,16 @@ class LoadStac:
             The loaded STAC object
 
         Raises:
-            ValueError: If the STAC object cannot be loaded
+            ProcessParameterInvalid: If ``url`` fails `check_url`
+            STACLoadError: If the STAC object cannot be loaded
         """
+        check_url(url)
         try:
-            return pystac.read_file(url)
+            # The object keeps ``stac_io``: links resolved from it are checked.
+            stac_io = CallerStacApiIO()
+            return pystac.read_dict(stac_io.read_json(url), href=url, stac_io=stac_io)
+        except OpenEOException:
+            raise
         except Exception as e:
             raise STACLoadError(url=url, error=str(e)) from e
 
@@ -1602,7 +1765,18 @@ class LoadStac:
             A RasterStack containing the loaded data
         """
         collection_id = stac_obj.id
-        stac_api = stacApiBackend(url=stac_obj.get_root_link().href)
+        # The root link comes from the caller's document, so it is checked
+        # like the URL the caller passed. Not `Link.href`: that resolves the
+        # root through `pystac.StacIO.default()`, unchecked.
+        root_link = stac_obj.get_root_link()
+        root_href = root_link.get_href(transform_href=False) if root_link else None
+        if not root_href:
+            raise ProcessParameterInvalid(
+                f"STAC object {collection_id!r} has no root link."
+            )
+        root_url = make_absolute_href(root_href, stac_obj.get_self_href())
+        check_url(root_url)
+        stac_api = stacApiBackend(url=root_url, caller_supplied=True)
         # The delegate inherits this instance's signer and reader class: handing
         # off to a LoadCollection for a user-supplied catalogue must not
         # silently drop the credential path or the backend's reader.
@@ -1717,6 +1891,7 @@ class LoadStac:
 
         Raises:
             NotImplementedError: If spatial_extent is not provided
+            OutputLimitExceeded: If the read is above the pixel limit
         """
         bbox = [
             spatial_extent.west,
@@ -1726,6 +1901,28 @@ class LoadStac:
         ]
         projcrs = pyproj.crs.CRS(spatial_extent.crs or "epsg:4326")
         crs = to_rasterio_crs(projcrs)
+
+        # Read at the size checked here: without a width and height the read
+        # would be at the native size, which the caller's STAC may not give.
+        if not (width and height):
+            dimensions = _estimate_output_dimensions(
+                items,
+                spatial_extent,
+                bands,
+                width,
+                height,
+                check_max_pixels=False,
+                target_crs=crs,
+                reader_cls=self.reader_cls,
+            )
+            width, height = dimensions["width"], dimensions["height"]
+        _check_pixel_limit(
+            width,
+            height,
+            len(items),
+            len(bands) if bands else 1,
+            tile_buffer=tile_buffer,
+        )
 
         # threads=0: lazy tasks. The RasterStack runs them in its own pool,
         # where they see the cancel flag of the request. With threads > 1,
@@ -1793,6 +1990,8 @@ class LoadStac:
             NotImplementedError: If spatial_extent is not provided
         """
         tile_buffer = _validate_tile_buffer(tile_buffer, "load_stac")
+        width = _validate_caller_size(width, "width")
+        height = _validate_caller_size(height, "height")
 
         # Validate a GeoJSON extent before any read. A Collection or Catalog
         # gets the GeoJSON itself: load_collection applies it.
@@ -1824,7 +2023,14 @@ class LoadStac:
         # never passes through `LoadCollection._get_items`, which is where every
         # other read gets its stamp.
         elif isinstance(stac_obj, pystac.Item):
-            items = [stamp_signer_key(stac_obj.to_dict(), self.signer_key)]
+            items = [
+                stamp_caller_supplied(
+                    # `transform_hrefs=False`: transforming resolves the root
+                    # link through `pystac.StacIO.default()`, unchecked.
+                    stac_obj.to_dict(transform_hrefs=False),
+                    self.signer_key,
+                )
+            ]
         else:
             raise UnsupportedSTACObject(str(type(stac_obj)))
 
@@ -1866,13 +2072,22 @@ class LoadStac:
             bands,
             width,
             height,
+            check_max_pixels=False,
             reader_cls=self.reader_cls,
-            tile_buffer=tile_buffer,
         )
 
         # Extract values from the result
         width = dimensions["width"]
         height = dimensions["height"]
+        # Every requested band counts, also one the caller's STAC gives no
+        # resolution for.
+        _check_pixel_limit(
+            width,
+            height,
+            len(items),
+            len(bands) if bands else 1,
+            tile_buffer=tile_buffer,
+        )
         bbox = dimensions["bbox"]
         bounds_crs = dimensions["bounds_crs"]
         output_crs = dimensions["crs"]
