@@ -660,10 +660,7 @@ def test_load_collection_tile_buffer_limit_setting(monkeypatch, one_item_loader)
     args |= {"width": 256, "height": 256, "tile_buffer": 3}
     assert len(one_item_loader.load_collection(**args)) == 1
 
-    monkeypatch.setattr(
-        "titiler.openeo.stacapi.processing_settings",
-        ProcessingSettings(max_tile_buffer=2),
-    )
+    monkeypatch.setenv("TITILER_OPENEO_PROCESSING_MAX_TILE_BUFFER", "2")
     with pytest.raises(ProcessParameterInvalid, match="between 0 and 2 pixels"):
         one_item_loader.load_collection(**args)
 
