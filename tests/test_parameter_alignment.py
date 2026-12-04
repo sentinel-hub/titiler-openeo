@@ -418,3 +418,28 @@ def test_bounding_box_parameter(app_with_auth):
     assert result_data_default["south"] == 40.0
     assert result_data_default["north"] == 50.0
     assert result_data_default["crs"] == pyproj.CRS.from_epsg(4326).to_wkt()
+
+
+def test_reserved_parameters_are_not_read_from_query(app_with_auth):
+    """A parameter with the `_openeo_` prefix is set by the server only."""
+    process_graph = {
+        "process_graph": {
+            "value": {
+                "process_id": "constant",
+                "arguments": {"x": {"from_parameter": "_openeo_tile_store"}},
+                "result": True,
+            }
+        }
+    }
+    body = ResultRequest(process=process_graph).model_dump(exclude_none=True)
+
+    # The same parameter with another name is read from the query.
+    other = json.loads(json.dumps(body).replace("_openeo_tile_store", "store"))
+    response = app_with_auth.post("/result?store=other", json=other)
+    assert response.status_code == 200
+    assert response.text == "other"
+
+    # `/result` has no tile store, and the query can't provide one.
+    response = app_with_auth.post("/result?_openeo_tile_store=other", json=body)
+    assert response.status_code == 400
+    assert "_openeo_tile_store" in response.text
