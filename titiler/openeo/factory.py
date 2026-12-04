@@ -4,7 +4,7 @@ import json
 import logging
 from copy import deepcopy
 from datetime import datetime, timezone
-from typing import Annotated, Any, Dict, List, Optional, Tuple
+from typing import Annotated, Any, Collection, Dict, List, Optional, Tuple
 
 import morecantile
 import pyproj
@@ -47,6 +47,10 @@ STAC_VERSION = "1.0.0"
 
 #: Tile parameters whose value depends on the caller.
 CALLER_PARAMETERS = ("_openeo_user", "_openeo_tile_store")
+
+#: Prefix of the parameter names that only the server sets. A name with this
+#: prefix is never read from a request.
+RESERVED_PARAMETER_PREFIX = "_openeo_"
 
 
 def _schema_allows_null(schema: Any) -> bool:
@@ -223,10 +227,20 @@ class EndpointsFactory(BaseFactory):
             }, None
         return {}, {"Cache-Control": self.cache_tile_errors}
 
-    def _parse_query_parameters(self, request: Request) -> dict:
-        """Parse query parameters from request, handling JSON and simple types."""
+    def _parse_query_parameters(
+        self, request: Request, names: Optional[Collection[str]] = None
+    ) -> dict:
+        """Parse query parameters from request, handling JSON and simple types.
+
+        With `names`, only these parameters are read and the others are
+        ignored. A name with the reserved `_openeo_` prefix is never read.
+        """
         query_params = {}
         for param_name, param_value in request.query_params.items():
+            if param_name.startswith(RESERVED_PARAMETER_PREFIX):
+                continue
+            if names is not None and param_name not in names:
+                continue
             try:
                 # Try to parse as JSON for complex types (arrays, objects)
                 if param_value.startswith(("[", "{")):
@@ -372,14 +386,19 @@ class EndpointsFactory(BaseFactory):
 
         tile_bounds = list(tms.xy_bounds(morecantile.Tile(x=x, y=y, z=z)))
 
-        # Parse query parameters for dynamic parameter substitution
-        query_params = self._parse_query_parameters(request)
-        if self.tile_store:
-            query_params["_openeo_tile_store"] = self.tile_store
+        # A tile can be requested without credentials. Only the parameters
+        # that the stored process declares are read from the query string.
+        declared = {
+            param["name"]
+            for param in process.get("parameters") or []
+            if isinstance(param, dict) and isinstance(param.get("name"), str)
+        }
+        query_params = self._parse_query_parameters(request, names=declared)
 
-        query_params["_openeo_user"] = user
-
+        # The tile parameters are set after the query parameters: a request
+        # can't replace them.
         parameters = {
+            **query_params,
             "spatial_extent_west": tile_bounds[0],
             "spatial_extent_south": tile_bounds[1],
             "spatial_extent_east": tile_bounds[2],
@@ -396,8 +415,10 @@ class EndpointsFactory(BaseFactory):
             "tile_x": x,
             "tile_y": y,
             "tile_z": z,
-            **query_params,  # Merge query parameters, they override tile params if same name
+            "_openeo_user": user,
         }
+        if self.tile_store:
+            parameters["_openeo_tile_store"] = self.tile_store
 
         # now,with the default parameters from the service configuration, We will fill the default values
         for param in process.get("parameters") or []:
