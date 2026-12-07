@@ -78,10 +78,19 @@ def test_changed_temporal_size_raises():
         _run(lambda arr, **kw: arr[:, :1])
 
 
-def test_empty_stack_raises():
-    with pytest.raises(ValueError, match="non-empty RasterStack"):
+def test_empty_stack_stays_empty():
+    """ADR 0016 §2.6: an empty cube stays empty; save_result gives the error."""
+    empty: dict = {}
+    out = _apply_spectral_dimension_stack(
+        empty, lambda arr, **kw: arr, positional_parameters={}, named_parameters={}
+    )
+    assert out is empty
+
+
+def test_not_a_stack_raises():
+    with pytest.raises(ValueError, match="Expected a RasterStack"):
         _apply_spectral_dimension_stack(
-            {}, lambda arr, **kw: arr, positional_parameters={}, named_parameters={}
+            [], lambda arr, **kw: arr, positional_parameters={}, named_parameters={}
         )
 
 

@@ -317,11 +317,9 @@ def _reduce_temporal_dimension(
     Raises:
         ValueError: If the data is not a valid RasterStack or reducer doesn't return expected format
     """
-    # Validate input - must be a non-empty RasterStack
     if not data:
-        raise ValueError(
-            "Expected a non-empty RasterStack for temporal dimension reduction"
-        )
+        # An empty cube stays empty; save_result gives DataCubeEmpty (ADR 0016 §2.6).
+        return data
 
     # Note: The reducer will determine how much data it actually needs
     # Some reducers might be able to work with partial data
@@ -463,11 +461,9 @@ def _reduce_spectral_dimension_stack(
     Raises:
         ValueError: If the reducer doesn't return valid data
     """
-    # Validate input - must be a non-empty RasterStack
     if not data:
-        raise ValueError(
-            "Expected a non-empty RasterStack for spectral dimension reduction"
-        )
+        # An empty cube stays empty; save_result gives DataCubeEmpty (ADR 0016 §2.6).
+        return data
 
     # Load all images first and collect metadata
     images = []
@@ -927,7 +923,9 @@ def aggregate_temporal(
         DimensionNotAvailable: If the specified dimension does not exist.
     """
     if not data:
-        raise ValueError("Expected a non-empty data cube")
+        require_temporal_dimension(dimension, data)
+        # An empty cube stays empty; save_result gives DataCubeEmpty (ADR 0016 §2.6).
+        return data
 
     normalized_intervals = _normalize_intervals(intervals)
     if not normalized_intervals:
@@ -1114,9 +1112,10 @@ def aggregate_temporal_period(
     Raises:
         DimensionNotAvailable: If the specified dimension does not exist.
     """
-    if not data:
-        raise ValueError("Expected a non-empty data cube")
     require_temporal_dimension(dimension, data)
+    if not data:
+        # An empty cube stays empty; save_result gives DataCubeEmpty (ADR 0016 §2.6).
+        return data
 
     # The dimension is checked above; the cube has a single temporal dimension.
     intervals = _period_intervals(data.timestamps(), period)

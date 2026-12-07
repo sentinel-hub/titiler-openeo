@@ -187,6 +187,10 @@ def filter_bands(
 
     Raises:
         BandFilterParameterMissing: If no criterion is given.
+        DimensionMissing: If the cube has no bands dimension (for example
+            after `reduce_dimension` over the bands).
+        OpenEOException: `BandNotAvailable` for a band name that the cube
+            does not have.
     """
     if wavelengths:
         raise OpenEOException(
@@ -207,6 +211,12 @@ def filter_bands(
             )
         name = bands_name
         current = [str(label) for label in data.labels[name]]
+    elif not data.has_bands_dimension:
+        # openEO: `DimensionMissing` for a cube without a bands dimension.
+        raise DimensionMissing(
+            "A band dimension is missing: the raster data cube has the "
+            f"dimensions {list(data.dimension_names())}."
+        )
     elif not data:
         return data
     else:
@@ -426,7 +436,10 @@ def filter_labels(
         context: Additional data passed to the condition.
 
     Returns:
-        A data cube with only the labels that match the condition.
+        A data cube with only the labels that match the condition. As in the
+        openEO specification, no match is not an error: the dimension has no
+        labels (an empty cube for `t`, a cube with zero bands for `bands`).
+        `save_result` of such a cube gives `DataCubeEmpty`.
 
     Raises:
         DimensionNotAvailable: If the dimension does not exist.
@@ -447,22 +460,10 @@ def filter_labels(
     keep = _label_condition(condition, labels, context)
 
     if dim == TEMPORAL_TYPE:
-        selected = [k for k, ok in zip(keys, keep) if ok]
-        if not selected:
-            raise OpenEOException(
-                message="No temporal label matches the condition.",
-                code="NoDataAvailable",
-                status_code=400,
-            )
-        return data.filter_keys(selected)
+        return data.filter_keys([k for k, ok in zip(keys, keep) if ok])
 
+    # No match gives slices with zero bands (ADR 0016 §2.6).
     indexes = [i for i, ok in enumerate(keep) if ok]
-    if not indexes:
-        raise OpenEOException(
-            message="No band label matches the condition.",
-            code="NoDataAvailable",
-            status_code=400,
-        )
     names = [band_names[i] for i in indexes]
     return data.map_images(
         lambda img: _select_bands(img, indexes, names), band_names=names

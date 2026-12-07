@@ -281,13 +281,20 @@ cube:
 
 - `filter_labels(t)` with no match gives an empty cube, as `filter_temporal`
   does now.
-- `filter_labels(bands)` and `filter_bands` with no match give a cube with
-  zero bands. `ImageData` accepts a `(0, y, x)` array (checked with rio-tiler
-  on 2026-12-03).
+- `filter_labels(bands)` with no match gives a cube with zero bands.
+  `ImageData` accepts a `(0, y, x)` array (checked with rio-tiler on
+  2026-12-03). `filter_bands` selects bands by name, so it has no "no match":
+  a name that the cube does not have still gives `BandNotAvailable`.
 - `filter_bands` on a cube without a bands dimension gives `DimensionMissing`
   (the class exists since #513).
-- The error comes later, from the process that needs data: `save_result` of
-  an empty cube gives `NoDataAvailable`.
+- An empty cube passes through the other processes and stays empty
+  (`reduce_dimension`, `apply_dimension`, `aggregate_temporal(_period)`,
+  `rename_labels`, `resample_cube_spatial`). Before, some of them gave a
+  `ValueError` (500).
+- The error comes only from `save_result` (§6, decision 2). The
+  specification of `save_result` defines `DataCubeEmpty` for this case, so
+  `save_result` of a cube with no slice or with zero bands gives
+  `DataCubeEmpty` (400).
 - `filter_bbox` and `filter_spatial` keep `NoDataAvailable` when no pixel is
   left: a raster with zero width or height cannot be read by rio-tiler. This
   is documented in the process descriptions.
@@ -309,7 +316,10 @@ The other raster encoders (PNG, JPEG) have no place for them.
   - `reduce_dimension(dimension="t")` on a cube without a temporal dimension
     gives `DimensionNotAvailable`. Today it reduces a one-slice stack.
   - `filter_labels` with no match gives an empty dimension, not
-    `NoDataAvailable` (§2.6).
+    `NoDataAvailable` (§2.6). `save_result` of an empty cube gives
+    `DataCubeEmpty`.
+  - `filter_bands` on a raster cube without a bands dimension gives
+    `DimensionMissing`.
   - `rename_labels` placeholders are `b1`…, not `band1`….
   - `reduce_dimension`, `apply_dimension`, `filter_labels` and
     `rename_labels` on `x` or `y` give `FeatureUnsupported`. Before, they
