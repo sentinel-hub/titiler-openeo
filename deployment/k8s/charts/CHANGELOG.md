@@ -1,5 +1,37 @@
 # Changelog
 
+## 4.1.0 (2026-12-07)
+
+## What's Changed
+* feat(docs): add ADR 0014 for vector data cubes and output formats by @emmanuelmathot in https://github.com/sentinel-hub/titiler-openeo/pull/493
+* fix(ci): add 'io' and 'stac' to allowed scopes in PR title validation by @emmanuelmathot in https://github.com/sentinel-hub/titiler-openeo/pull/507
+* build(docker): build psycopg2 from source against Wolfi's libpq by @lhoupert in https://github.com/sentinel-hub/titiler-openeo/pull/523
+* fix(api): log 4xx errors as warnings without a traceback by @lhoupert in https://github.com/sentinel-hub/titiler-openeo/pull/519
+* fix(helm): label the API pods app.kubernetes.io/component=api by @lhoupert in https://github.com/sentinel-hub/titiler-openeo/pull/520
+* docs: correct which titiler-openeo versions create tables at startup by @lhoupert in https://github.com/sentinel-hub/titiler-openeo/pull/521
+* fix(auth): accept basic-auth tokens whose base64 contains "/" by @lhoupert in https://github.com/sentinel-hub/titiler-openeo/pull/522
+* ci(docker): publish amd64 and arm64 images as one index by @lhoupert in https://github.com/sentinel-hub/titiler-openeo/pull/524
+* feat(processes): add VectorCube and return it from aggregate_spatial by @emmanuelmathot in https://github.com/sentinel-hub/titiler-openeo/pull/501
+* feat(processes): add raster_to_vector and its alias vectorize by @emmanuelmathot in https://github.com/sentinel-hub/titiler-openeo/pull/502
+* feat(io): add GeoParquet, GeoPackage, FlatGeobuf and Shapefile output by @emmanuelmathot in https://github.com/sentinel-hub/titiler-openeo/pull/505
+* feat(io): load_geojson and vector input for load_url by @emmanuelmathot in https://github.com/sentinel-hub/titiler-openeo/pull/506
+* feat(processes): add vector_reproject, vector_buffer and filter_vector by @emmanuelmathot in https://github.com/sentinel-hub/titiler-openeo/pull/508
+* feat(processes): add vector_to_raster by @emmanuelmathot in https://github.com/sentinel-hub/titiler-openeo/pull/509
+* feat(processes): add clear errors for vector data cubes in raster processes by @emmanuelmathot in https://github.com/sentinel-hub/titiler-openeo/pull/510
+* feat(processes): support vector data cubes in generic processes by @emmanuelmathot in https://github.com/sentinel-hub/titiler-openeo/pull/513
+* feat(processes): support two vector data cubes in merge_cubes by @emmanuelmathot in https://github.com/sentinel-hub/titiler-openeo/pull/514
+* feat(processes): add filter_spatial and apply_polygon by @emmanuelmathot in https://github.com/sentinel-hub/titiler-openeo/pull/515
+* docs: add vector data cube page and demo notebooks by @emmanuelmathot in https://github.com/sentinel-hub/titiler-openeo/pull/516
+* feat(helm): add extraVolumes and extraVolumeMounts by @lhoupert in https://github.com/sentinel-hub/titiler-openeo/pull/477
+* chore(deps): bump the docker group across 1 directory with 2 updates by @dependabot[bot] in https://github.com/sentinel-hub/titiler-openeo/pull/518
+* ci: stop grouping Dependabot security updates by @lhoupert in https://github.com/sentinel-hub/titiler-openeo/pull/528
+* chore(deps): bump the all group across 1 directory with 5 updates by @dependabot[bot] in https://github.com/sentinel-hub/titiler-openeo/pull/529
+* fix: fail fast on cyclic UDP references by @arjxn-py in https://github.com/sentinel-hub/titiler-openeo/pull/385
+* chore(main): release 0.22.0 by @github-actions[bot] in https://github.com/sentinel-hub/titiler-openeo/pull/499
+
+
+**Full Changelog**: https://github.com/sentinel-hub/titiler-openeo/compare/titiler-openeo-chart-v4.0.0...titiler-openeo-chart-v4.1.0
+
 ## 4.0.0 (2026-11-12)
 
 ## What's Changed
