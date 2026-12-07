@@ -50,6 +50,7 @@ from ...errors import (
     ProcessParameterRequired,
 )
 from .data_model import RasterStack
+from .dimensions import BANDS_DIMENSION, BANDS_TYPE
 from .vector_model import VectorCube
 
 # Union of all GeoJSON types for validation
@@ -528,13 +529,9 @@ def _convert_vector_cubes(
 # "needs a raster data cube". Remove a process when it accepts vector cubes.
 VECTOR_CUBE_NOT_YET_SUPPORTED = frozenset(
     {
-        "add_dimension",
         "aggregate_temporal",
         "aggregate_temporal_period",
         "apply_dimension",
-        "drop_dimension",
-        "dimension_labels",
-        "rename_dimension",
     }
 )
 
@@ -769,6 +766,30 @@ def _extract_remaining_parameters(
             resolved_kwargs[param_name] = value
 
 
+def _carry_dimension_names(data: Any, result: Any) -> None:
+    """Copy the dimension names of the input cube `data` to the result.
+
+    Many processes make a new stack from the images of their input, which
+    loses the dimension names set by `rename_dimension`, `drop_dimension` or
+    `add_dimension` (ADR 0016 §2.5). The registry wraps every process with
+    `process`, so this one place keeps them. A process that sets the names of
+    its result itself is not changed.
+    """
+    if (
+        not isinstance(result, RasterStack)
+        or not isinstance(data, RasterStack)
+        or result is data
+        or result._dimension_names is not None
+        or data._dimension_names is None
+    ):
+        return
+    names = dict(data._names())
+    if names[BANDS_TYPE] is None and len(result.band_names) > 1:
+        # The result has more than one band, so it has a bands dimension.
+        names[BANDS_TYPE] = BANDS_DIMENSION
+    result._dimension_names = names
+
+
 def process(f):
     """Handle parameter resolution in the OpenEO processing pipeline.
 
@@ -832,6 +853,8 @@ def process(f):
 
         logger.debug(f"Running {f.__name__} with: {list(resolved_kwargs.keys())}")
 
-        return f(**resolved_kwargs)
+        result = f(**resolved_kwargs)
+        _carry_dimension_names(resolved_kwargs.get("data"), result)
+        return result
 
     return wrapper

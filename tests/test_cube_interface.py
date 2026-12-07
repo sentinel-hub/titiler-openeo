@@ -11,9 +11,9 @@ from titiler.openeo.errors import DimensionNotAvailable, FeatureUnsupported
 from titiler.openeo.processes import process_registry
 from titiler.openeo.processes.implementations.data_model import RasterStack
 from titiler.openeo.processes.implementations.dimensions import (
+    label_dimension_type,
     parse_temporal_label,
     resolve_dimension,
-    resolve_label_dimension,
 )
 from titiler.openeo.processes.implementations.vector_model import VectorCube
 
@@ -137,9 +137,9 @@ def test_resolve_dimension_missing():
         resolve_dimension(_stack(), "xyz")
 
 
-def test_resolve_label_dimension_refuses_spatial():
+def test_label_dimension_type_refuses_spatial():
     with pytest.raises(FeatureUnsupported):
-        resolve_label_dimension(_stack(), "x", "reduce_dimension")
+        label_dimension_type(_stack(), "x", "reduce_dimension")
 
 
 # --- parse_temporal_label ---------------------------------------------------------

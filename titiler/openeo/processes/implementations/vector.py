@@ -24,7 +24,7 @@ from ...errors import (
 )
 from ...settings import ProcessingSettings
 from .data_model import RasterStack
-from .dimensions import parse_temporal_label
+from .dimensions import BANDS_DIMENSION, BANDS_TYPE, TEMPORAL_TYPE, parse_temporal_label
 from .geometry_grid import stack_grid
 from .vector_model import (
     GEOMETRY_DIMENSION,
@@ -541,7 +541,9 @@ def vector_to_raster(data: VectorCube, target: RasterStack) -> RasterStack:
             "rasterize. Use load_geojson with `properties`, or "
             "aggregate_spatial, to make a vector data cube with values."
         )
-    other = [dim for dim in data.dims[1:] if dim != TEMPORAL_DIMENSION]
+    # The temporal dimension, whatever its name (ADR 0016 §2.5).
+    temporal = data.dimension_of_type(TEMPORAL_TYPE)
+    other = [dim for dim in data.dims[1:] if dim != temporal]
     if len(other) > 1:
         raise ProcessParameterInvalid(
             f"vector_to_raster: the vector data cube has the dimensions "
@@ -553,12 +555,12 @@ def vector_to_raster(data: VectorCube, target: RasterStack) -> RasterStack:
     # The values as (geometry, date, band).
     values = _numeric_values(data)
     mask = numpy.ma.getmaskarray(data.values)
-    if TEMPORAL_DIMENSION in data.dims:
-        axis = data.dims.index(TEMPORAL_DIMENSION)
+    if temporal is not None:
+        axis = data.dims.index(temporal)
         values = numpy.moveaxis(values, axis, 1)
         mask = numpy.moveaxis(mask, axis, 1)
         keys: List[Optional[datetime]] = [
-            _date_key(label) for label in data.labels[TEMPORAL_DIMENSION]
+            _date_key(label) for label in data.labels[temporal]
         ]
     else:
         # No temporal dimension: one slice, without a date (ADR 0016 §2.3).
@@ -620,7 +622,15 @@ def vector_to_raster(data: VectorCube, target: RasterStack) -> RasterStack:
             band_descriptions=band_names,
         )
     if None in images:
-        return RasterStack.without_temporal_dimension(images[None])
-    return RasterStack.from_images(
-        {key: image for key, image in images.items() if key is not None}
+        stack = RasterStack.without_temporal_dimension(images[None])
+    else:
+        stack = RasterStack.from_images(
+            {key: image for key, image in images.items() if key is not None}
+        )
+    # The raster dimensions keep the names of the vector dimensions.
+    return stack.set_dimension_names(
+        **{
+            TEMPORAL_TYPE: temporal or TEMPORAL_DIMENSION,
+            BANDS_TYPE: other[0] if other else BANDS_DIMENSION,
+        }
     )

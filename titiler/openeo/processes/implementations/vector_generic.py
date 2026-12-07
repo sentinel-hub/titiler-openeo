@@ -27,12 +27,7 @@ from ...settings import ProcessingSettings
 from .callbacks import call_overlap_resolver, call_reducer
 from .dimensions import resolve_dimension
 from .labels import callback_label_list
-from .vector_model import (
-    GEOMETRY_DIMENSION,
-    TEMPORAL_DIMENSION,
-    VectorCube,
-    is_empty_geometry,
-)
+from .vector_model import GEOMETRY_DIMENSION, VectorCube, is_empty_geometry
 
 
 def vector_dimension(
@@ -342,9 +337,7 @@ def _merged_labels(dimension: str, labels1: List[Any], labels2: List[Any]) -> Li
     `cube1`, then the new labels of `cube2`.
     """
     joined = list(labels1) + [label for label in labels2 if label not in labels1]
-    if dimension == TEMPORAL_DIMENSION and all(
-        isinstance(label, datetime) for label in joined
-    ):
+    if all(isinstance(label, datetime) for label in joined):
         joined.sort()
     return joined
 
@@ -522,4 +515,9 @@ def merge_vector_cubes(
         values=numpy.ma.MaskedArray(data, mask=mask),
         dims=dims,
         labels=labels,
+        dim_types={
+            dim: kind
+            for dim, kind in {**cube2.dim_types, **cube1.dim_types}.items()
+            if dim in dims
+        },
     )
