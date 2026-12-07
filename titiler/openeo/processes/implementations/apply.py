@@ -52,9 +52,10 @@ from rasterio.enums import MergeAlg
 from rasterio.features import bounds as geometry_bounds
 from rasterio.features import rasterize
 
-from ...errors import GeometriesOverlap, ProcessParameterInvalid
+from ...errors import DimensionNotAvailable, GeometriesOverlap, ProcessParameterInvalid
 from .callbacks import DIMENSION_LABELS_PARAMETER, recompute_each_call
 from .data_model import ImageData, RasterStack
+from .dimensions import is_bands_dimension, is_temporal_dimension
 from .geometry_grid import (
     AREA_TYPES,
     as_vector_cube,
@@ -102,16 +103,6 @@ def _stack_rasterstack(data: RasterStack) -> numpy.ma.MaskedArray:
     unavoidable for a temporal/whole-cube operation anyway.
     """
     return numpy.ma.stack([data[key].array for key in data.keys()])
-
-
-class DimensionNotAvailable(Exception):
-    """Exception raised when a dimension is not available."""
-
-    def __init__(self, dimension: str):
-        self.dimension = dimension
-        super().__init__(
-            f"A dimension with the specified name '{dimension}' does not exist."
-        )
 
 
 def apply(
@@ -195,15 +186,12 @@ def apply_dimension(
         DimensionNotAvailable: If the specified dimension does not exist
         ValueError: If the input data is invalid or the process returns invalid data
     """
-    # Normalize dimension name
-    dim_lower = dimension.lower()
-
     # Parameters to pass to the process
     positional_parameters = {"data": 0}
     named_parameters = {"context": context}
 
     # Handle temporal dimension
-    if dim_lower in ["t", "temporal", "time"]:
+    if is_temporal_dimension(dimension):
         # If there's only one item in the stack, there's no temporal dimension to apply on
         if len(data) <= 1:
             return data
@@ -215,7 +203,7 @@ def apply_dimension(
         )
 
     # Handle spectral dimension
-    elif dim_lower in ["bands", "spectral"]:
+    elif is_bands_dimension(dimension):
         # Check if we have a single-image stack
         if len(data) == 1:
             # Get the single image and apply on its spectral dimension
