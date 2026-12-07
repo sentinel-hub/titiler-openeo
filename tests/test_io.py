@@ -80,10 +80,10 @@ def test_handle_raster_geotiff_multiband():
     assert result.array.shape == (4, 2, 2)
     assert result.array[:, 0, 0].tolist() == [1, 1, 2, 2]
     assert result.band_descriptions == [
-        "2023-01-01 00:00:00_red",
-        "2023-01-01 00:00:00_nir",
-        "2023-01-02 00:00:00_red",
-        "2023-01-02 00:00:00_nir",
+        "2023-01-01T00:00:00Z_red",
+        "2023-01-01T00:00:00Z_nir",
+        "2023-01-02T00:00:00Z_red",
+        "2023-01-02T00:00:00Z_nir",
     ]
     assert result.metadata["original_keys"] == [
         "2023-01-01 00:00:00",

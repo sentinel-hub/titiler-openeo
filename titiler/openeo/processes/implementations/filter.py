@@ -143,14 +143,6 @@ class BandFilterParameterMissing(OpenEOException):
         )
 
 
-def _cube_band_names(data: RasterStack) -> List[str]:
-    """Return the band names of the cube, from the stack or the first slice."""
-    if data.band_names:
-        return list(data.band_names)
-    first = data.first
-    return list(first.band_descriptions or [])
-
-
 def _select_bands(img: ImageData, indexes: List[int], names: List[str]) -> ImageData:
     """Return a single ImageData with only the bands at ``indexes``."""
     return ImageData(
@@ -220,7 +212,7 @@ def filter_bands(
     elif not data:
         return data
     else:
-        current = _cube_band_names(data)
+        current = data.band_labels()
     missing = [b for b in bands if b not in current]
     if missing:
         raise OpenEOException(
@@ -452,7 +444,7 @@ def filter_labels(
 
     keys = list(data.keys())
     # Only a band filter needs the band names (they can realize a slice).
-    band_names = [] if dim == TEMPORAL_TYPE else _cube_band_names(data)
+    band_names = [] if dim == TEMPORAL_TYPE else data.band_labels()
     labels: List[Any] = (
         [callback_label(k) for k in keys] if dim == TEMPORAL_TYPE else band_names
     )
