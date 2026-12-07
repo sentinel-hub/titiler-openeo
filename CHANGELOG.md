@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.22.1 (2026-12-07)
+
+## What's Changed
+* chore(main): release titiler-openeo-chart 4.1.0 by @github-actions[bot] in https://github.com/sentinel-hub/titiler-openeo/pull/525
+
+
+**Full Changelog**: https://github.com/sentinel-hub/titiler-openeo/compare/v0.22.0...v0.22.1
+
 ## 0.22.0 (2026-12-03)
 
 ## What's Changed
