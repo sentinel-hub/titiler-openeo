@@ -4436,6 +4436,7 @@ dependencies = [
     { name = "openeo-pg-parser-networkx" },
     { name = "pydantic-settings" },
     { name = "pystac-client" },
+    { name = "requests" },
     { name = "starlette-cramjam" },
     { name = "titiler-core" },
 ]
@@ -4517,6 +4518,7 @@ requires-dist = [
     { name = "pydantic-settings", specifier = "~=2.0" },
     { name = "pyogrio", marker = "extra == 'vector'", specifier = ">=0.13" },
     { name = "pystac-client" },
+    { name = "requests" },
     { name = "shapely", marker = "extra == 'vector'", specifier = ">=2.0.0" },
     { name = "sqlalchemy", marker = "extra == 'postgres'", specifier = ">=2.0.0" },
     { name = "starlette-cramjam", specifier = ">=0.4,<1.0" },

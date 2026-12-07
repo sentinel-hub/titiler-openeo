@@ -18,6 +18,7 @@ from rio_tiler.models import ImageData
 
 from titiler.openeo import reader as reader_module
 from titiler.openeo import stacapi as stacapi_module
+from titiler.openeo import urlguard
 from titiler.openeo.reader import SimpleSTACReader, _estimate_output_dimensions, _reader
 from titiler.openeo.stacapi import LoadCollection, LoadStac, stacApiBackend
 
@@ -194,6 +195,8 @@ def test_load_stac_forwards_reader_cls_to_load_collection(monkeypatch):
     collection.set_root(collection)
     monkeypatch.setattr(LoadStac, "_load_stac_object", lambda self, url: collection)
     monkeypatch.setattr(stacapi_module, "LoadCollection", FakeLoadCollection)
+    # The root link is checked like a caller URL; resolve it without real DNS.
+    monkeypatch.setattr(urlguard, "_addresses", lambda host, port: ["93.184.215.14"])
 
     assert (
         LoadStac(reader_cls=RecordingReader).load_stac(url="https://example.com/c.json")
