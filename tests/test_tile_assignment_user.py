@@ -10,6 +10,10 @@ from titiler.openeo.processes.implementations.tile_assignment import tile_assign
 from titiler.openeo.services.base import TileAssignmentStore
 
 
+def _np(user_id):
+    return {"_openeo_user": User(user_id=user_id), "_openeo_service_id": "test_service"}
+
+
 class MockTileStore(TileAssignmentStore):
     """Mock tile store for testing."""
 
@@ -87,7 +91,11 @@ def test_tile_assignment_user_parameter():
         store=ParameterReference(from_parameter="_openeo_store"),
         service_id="test_service",
         user_id=ParameterReference(from_parameter="_openeo_user"),
-        named_parameters={"_openeo_user": test_user, "_openeo_store": store},
+        named_parameters={
+            "_openeo_user": test_user,
+            "_openeo_store": store,
+            "_openeo_service_id": "test_service",
+        },
     )
 
     # Verify the store received just the user_id
@@ -116,7 +124,7 @@ def test_tile_assignment_direct_user_id():
         stage="claim",
         store=store,
         service_id="test_service",
-        user_id="direct123",
+        named_parameters=_np("direct123"),
     )
 
     # Verify the store received the user_id
@@ -165,7 +173,7 @@ def test_tile_assignment_update():
         stage="update",
         store=store,
         service_id="test_service",
-        user_id="direct123",
+        named_parameters=_np("direct123"),
         data=json_data,
     )
 
