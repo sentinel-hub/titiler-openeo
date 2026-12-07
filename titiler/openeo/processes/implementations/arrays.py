@@ -9,16 +9,16 @@ from numpy.typing import ArrayLike
 from rio_tiler.models import ImageData
 
 from ...errors import (  # noqa: F401 (OverlapResolverMissing: imported from here)
+    ArrayElementNotAvailable,
+    ArrayElementParameterConflict,
+    ArrayElementParameterMissing,
+    ArrayNotLabeled,
     DimensionNotAvailable,
     OpenEOException,
     OverlapResolverMissing,
     ProcessParameterInvalid,
 )
-from .callbacks import (
-    DIMENSION_LABELS_PARAMETER,
-    call_overlap_resolver,
-    recompute_each_call,
-)
+from .callbacks import call_overlap_resolver, recompute_each_call
 from .core import process
 from .data_model import RasterStack
 from .dimensions import (
@@ -26,12 +26,15 @@ from .dimensions import (
     is_temporal_dimension,
     placeholder_band_names,
 )
+from .labels import callback_labels, find_label_index
 from .reduce import REDUCED_TEMPORAL_SENTINEL, _normalize_to_naive_utc
 from .vector_generic import merge_vector_cubes, vector_dimension, with_labels
 from .vector_model import TEMPORAL_DIMENSION, VectorCube
 
 __all__ = [
     "array_element",
+    "array_find_label",
+    "array_labels",
     "array_contains",
     "array_apply",
     "array_interpolate_linear",
@@ -44,53 +47,93 @@ __all__ = [
 ]
 
 
+def _no_element(
+    data: Any, return_nodata: bool, message: str
+) -> Union[None, numpy.ma.MaskedArray]:
+    """Return no-data for a missing element, or raise ArrayElementNotAvailable.
+
+    The no-data value has the shape of one element: masked pixels for an
+    array of slices, `None` for a scalar element.
+    """
+    if not return_nodata:
+        raise ArrayElementNotAvailable(message)
+    if isinstance(data, RasterStack):
+        sample = data.first.array
+    elif isinstance(data, dict) or isinstance(data, (list, tuple)):
+        return None
+    else:
+        array = numpy.ma.asanyarray(data)
+        if array.ndim <= 1:
+            return None
+        sample = array[0]
+    return numpy.ma.masked_all(sample.shape, dtype=sample.dtype)
+
+
 @process
 def array_element(
     data: Union[ArrayLike, RasterStack],
     index: Optional[int] = None,
-    label: Optional[str] = None,
+    label: Optional[Union[float, str]] = None,
+    return_nodata: bool = False,
+    named_parameters: Optional[Dict[str, Any]] = None,
 ) -> ArrayLike:
-    """Return element from array.
+    """Return the element of an array at an index or with a label.
+
+    In a callback of `reduce_dimension` or `apply_dimension`, `data` is a
+    labeled array (ADR 0016 §2.4): a label is a band name, a date or another
+    label of the dimension. A temporal label can be a date string.
 
     Args:
-        data: Array or RasterStack to extract element from
-        index: Index of the element to extract
-        label: Label of the element to extract (for RasterStack)
+        data: An array. In a temporal reducer, the RasterStack itself: its
+            elements are the time steps.
+        index: The zero-based index of the element.
+        label: The label of the element.
+        return_nodata: Return no-data in place of an error when the element
+            does not exist.
+        named_parameters: Set by the executor. It holds the labels of the
+            callback's data.
 
     Returns:
-        The element at the specified index
+        The element. For an array of slices, the slice.
+
+    Raises:
+        ArrayElementParameterMissing: If neither `index` nor `label` is set.
+        ArrayElementParameterConflict: If both are set.
+        ArrayNotLabeled: If `label` is set and the array has no labels.
+        ArrayElementNotAvailable: If there is no such element.
+
     """
-    # Basic validation
-    if index is not None and index < 0:
-        raise IndexError(f"Index value must be >= 0, {index}")
     if index is None and label is None:
-        raise ValueError("Either index or label must be provided")
+        raise ArrayElementParameterMissing()
+    if index is not None and label is not None:
+        raise ArrayElementParameterConflict()
 
-    # Label is only supported for RasterStack/dict types
-    if label is not None and not isinstance(data, dict):
-        raise ValueError(
-            "Label parameter is only supported for RasterStack/dict data types"
-        )
+    if label is not None:
+        labels = callback_labels(data, named_parameters)
+        if labels is None:
+            raise ArrayNotLabeled()
+        index = find_label_index(labels, label)
+        if index is None:
+            return _no_element(
+                data,
+                return_nodata,
+                f"The array has no element with the label '{label}'.",
+            )
+    assert index is not None  # guarded above
 
-    # Handle RasterStack: in a reducer over the temporal dimension, ``data`` is
-    # the stack itself and its elements are the time steps (keys in temporal
-    # order). Select ONE time step, not one band of every time step (#437).
     if isinstance(data, dict):
+        # In a reducer over the temporal dimension, ``data`` is the stack
+        # itself and its elements are the time steps (keys in temporal
+        # order). Select ONE time step, not one band of every time step (#437).
         keys = list(data.keys())
-        if label is not None:
-            key = _find_stack_label(keys, label)
-        else:
-            assert index is not None  # guarded above
-            if index >= len(keys):
-                raise IndexError(
-                    f"Index {index} is out of bounds for axis 0 with size {len(keys)}"
-                )
-            key = keys[index]
-        return data[key].array
-
-    # Handle regular arrays (index must be provided at this point)
-    if index is None:
-        raise ValueError("Index must be provided for non-dict data types")
+        if not 0 <= index < len(keys):
+            return _no_element(
+                data,
+                return_nodata,
+                f"Index {index} is out of bounds for axis 0 with size {len(keys)}.",
+            )
+        element = data[keys[index]]
+        return element.array if isinstance(element, ImageData) else element
 
     # Get the array to work with
     array_data = data.array if isinstance(data, ImageData) else data
@@ -100,40 +143,81 @@ def array_element(
     # nodata mask; numpy.asarray strips it, turning masked nodata into valid data.
     array_data = numpy.ma.asanyarray(array_data)
 
-    # Handle 0-dimensional arrays (scalars)
-    # If index is 0, return the scalar value itself
-    # Otherwise raise an error since we can't index into a scalar
+    # A 0-dimensional array (a scalar) has one element, at index 0.
     if array_data.ndim == 0:
         if index == 0:
-            return array_data.item()  # Return the scalar value
-        else:
-            raise IndexError(
-                f"Cannot index scalar (0-dimensional array) with index {index}"
-            )
+            return array_data.item()
+        return _no_element(
+            data,
+            return_nodata,
+            f"Cannot index scalar (0-dimensional array) with index {index}.",
+        )
 
-    # Check bounds
-    if index >= array_data.shape[0]:
-        raise IndexError(
-            f"Index {index} is out of bounds for axis 0 with size {array_data.shape[0]}"
+    if not 0 <= index < array_data.shape[0]:
+        return _no_element(
+            data,
+            return_nodata,
+            f"Index {index} is out of bounds for axis 0 with size "
+            f"{array_data.shape[0]}.",
         )
 
     return numpy.take(array_data, index, axis=0)
 
 
-def _find_stack_label(keys: List[Any], label: Any) -> Any:
-    """Return the RasterStack key that matches ``label``.
+def _output_label(label: Any) -> Any:
+    """Return a label in the form of the `array_labels` result: number or string."""
+    if isinstance(label, datetime):
+        return _normalize_to_naive_utc(label).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return label
 
-    Stack keys are datetimes, while a label from a process graph is usually an
-    ISO 8601 string, so parse the label before the comparison.
+
+@process
+def array_labels(
+    data: Union[ArrayLike, RasterStack],
+    named_parameters: Optional[Dict[str, Any]] = None,
+) -> List[Any]:
+    """Return the labels of a labeled array, or the indices of another array.
+
+    Temporal labels are RFC 3339 strings (ADR 0016 §2.3).
+
+    Args:
+        data: An array.
+        named_parameters: Set by the executor. It holds the labels of the
+            callback's data.
+
+    Returns:
+        The labels, or the zero-based indices, in the order of the array.
+
     """
-    try:
-        wanted = _coerce_temporal_label(label)
-    except LabelsNotEnumerated:
-        wanted = None
-    for key in keys:
-        if isinstance(key, datetime) and _normalize_to_naive_utc(key) == wanted:
-            return key
-    raise KeyError(f"Label {label} not found in data: {keys}")
+    labels = callback_labels(data, named_parameters)
+    if labels is not None:
+        return [_output_label(label) for label in labels]
+    shape = (len(data),) if isinstance(data, (list, tuple)) else numpy.shape(data)
+    return list(range(shape[0])) if shape else []
+
+
+@process
+def array_find_label(
+    data: Union[ArrayLike, RasterStack],
+    label: Union[float, str],
+    named_parameters: Optional[Dict[str, Any]] = None,
+) -> Optional[int]:
+    """Return the zero-based index of a label in a labeled array.
+
+    Args:
+        data: An array.
+        label: The label to find. A temporal label can be a date string.
+        named_parameters: Set by the executor. It holds the labels of the
+            callback's data.
+
+    Returns:
+        The index, or None if the array has no labels or not this label.
+
+    """
+    labels = callback_labels(data, named_parameters)
+    if labels is None:
+        return None
+    return find_label_index(labels, label)
 
 
 def _is_bool(v: Any) -> bool:
@@ -943,7 +1027,7 @@ def array_interpolate_linear(
         >>> array_interpolate_linear({1: 1.0, 3: None, 4: 4.0})
         {1: 1.0, 3: 3.0, 4: 4.0}
     """
-    labels = (named_parameters or {}).get(DIMENSION_LABELS_PARAMETER)
+    labels = callback_labels(data, named_parameters)
 
     if isinstance(data, dict):
         keys = list(data.keys())
