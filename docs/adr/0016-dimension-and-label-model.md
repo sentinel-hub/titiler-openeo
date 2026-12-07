@@ -159,9 +159,10 @@ cube.dimension_labels(name) -> List[Any]
 
 - `VectorCube` already has `dims` and `labels`. It gets these methods only.
 - `RasterStack` keeps its storage (a dict of slices keyed by date, each slice
-  an `ImageData` with a band axis). It adds a mapping from dimension type to
-  name, by default `{"temporal": "t", "bands": "bands"}`, and a flag for
-  each one: the dimension exists or not.
+  an `ImageData` with a band axis). Its dimensions are `x`, `y`, `t` and
+  `bands`, and `has_temporal_dimension` says if `t` exists (§2.3). For
+  `rename_dimension` (§2.5), it adds a mapping from dimension type to name,
+  by default `{"temporal": "t", "bands": "bands"}`.
 - The labels of `bands` come from `RasterStack.band_names` only. It is the
   **one source**. `ImageData.band_descriptions` is filled from it when a
   slice is realized (as `_label_bands` does now), never read back. A process
@@ -182,12 +183,21 @@ cube.dimension_labels(name) -> List[Any]
 - One parser, `dimensions.parse_temporal_label`, takes a string, a `date` or
   a `datetime` and gives the inside form. It replaces `_find_stack_label`,
   `_coerce_temporal_label` and `filter._temporal_label`.
-- A cube without a temporal dimension says so with its flag. The stack still
-  stores its one slice under a key, but that key is never a label:
-  `dimension_labels("t")` and `reduce_dimension(dimension="t")` give
-  `DimensionNotAvailable`, and `merge_cubes`, `raster_to_vector` and
-  `vector_to_raster` read the flag. `REDUCED_TEMPORAL_SENTINEL` stops being
-  imported outside `data_model.py`.
+- A cube without a temporal dimension says so with its flag,
+  `RasterStack.has_temporal_dimension`. The stack still stores its one slice
+  under a key, but that key is never a label: `dimension_labels("t")` and
+  `reduce_dimension(dimension="t")` give `DimensionNotAvailable`, and
+  `merge_cubes`, `aggregate_spatial`, `raster_to_vector` and
+  `vector_to_raster` read the flag. `RasterStack.without_temporal_dimension`
+  makes such a cube.
+- The flag is read from the key: the cube has no temporal dimension if its
+  only key is the reserved `data_model._NO_TEMPORAL_KEY` (the former
+  `REDUCED_TEMPORAL_SENTINEL`). An attribute would get lost, because many
+  processes make a new stack from the keys and the images of the old one
+  (`RasterStack.from_images`). The key survives all of them. Only
+  `data_model.py` knows the key.
+- `aggregate_spatial` on a cube without a temporal dimension gives a vector
+  cube without a `t` dimension (before: a `t` label of 1900).
 
 ### 2.4 Labeled arrays in callbacks
 
@@ -275,6 +285,9 @@ The other raster encoders (PNG, JPEG) have no place for them.
   - `filter_labels` with no match gives an empty dimension, not
     `NoDataAvailable` (§2.6).
   - `rename_labels` placeholders are `b1`…, not `band1`….
+  - `reduce_dimension`, `apply_dimension`, `filter_labels` and
+    `rename_labels` on `x` or `y` give `FeatureUnsupported`. Before, they
+    gave `DimensionNotAvailable`, but the cube has these dimensions.
 - The tests of #436, #438, #458 and #459 must still pass.
 - `RasterStack` keeps its dict storage and its lazy slices. The refactor
   does not change how data is read or streamed.

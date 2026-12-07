@@ -95,8 +95,15 @@ def test_label_exists_on_collision():
 
 def test_unknown_dimension():
     with pytest.raises(OpenEOException) as exc:
-        rename_labels(_stack(), "x", target=["a"])
+        rename_labels(_stack(), "xyz", target=["a"])
     assert exc.value.code == "DimensionNotAvailable"
+
+
+def test_spatial_dimension_not_supported():
+    """The cube has an `x` dimension, but its labels cannot be renamed."""
+    with pytest.raises(OpenEOException) as exc:
+        rename_labels(_stack(), "x", target=["a"])
+    assert exc.value.code == "FeatureUnsupported"
 
 
 def test_rename_labels_via_process_graph():

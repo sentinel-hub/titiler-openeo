@@ -616,25 +616,17 @@ def test_reduce_temporal_then_merge_produces_single_slice():
     """
     # Simulate two temporally-reduced cubes at DIFFERENT original timestamps
     # (as produced by load_collection→reduce_dimension("t") from different periods)
-    from titiler.openeo.processes.implementations.reduce import (
-        REDUCED_TEMPORAL_SENTINEL,
+    cube_s2 = RasterStack.without_temporal_dimension(
+        ImageData(
+            np.ma.array(np.stack([np.full((2, 2), float(i)) for i in range(5)])),
+            band_descriptions=["B03", "B04", "B08", "B11", "B12"],
+        )
     )
-
-    cube_s2 = RasterStack.from_images(
-        {
-            REDUCED_TEMPORAL_SENTINEL: ImageData(
-                np.ma.array(np.stack([np.full((2, 2), float(i)) for i in range(5)])),
-                band_descriptions=["B03", "B04", "B08", "B11", "B12"],
-            )
-        }
-    )
-    cube_s1 = RasterStack.from_images(
-        {
-            REDUCED_TEMPORAL_SENTINEL: ImageData(
-                np.ma.array(np.full((1, 2, 2), 0.5, np.float32)),
-                band_descriptions=[],
-            )
-        }
+    cube_s1 = RasterStack.without_temporal_dimension(
+        ImageData(
+            np.ma.array(np.full((1, 2, 2), 0.5, np.float32)),
+            band_descriptions=[],
+        )
     )
 
     pg_add_and_merge = {
@@ -665,9 +657,9 @@ def test_reduce_temporal_then_merge_produces_single_slice():
     assert img.band_descriptions == ["B03", "B04", "B08", "B11", "B12", "vh"]
 
 
-def test_reduce_temporal_single_timestamp_gets_sentinel():
-    """reduce_dimension("t") on a single-timestamp cube must still normalise the
-    key to REDUCED_TEMPORAL_SENTINEL so that the result can be merged with another
+def test_reduce_temporal_single_timestamp_has_no_t():
+    """reduce_dimension("t") on a single-timestamp cube must still remove the
+    temporal dimension so that the result can be merged with another
     temporally-reduced cube at the band level.
 
     Regression: the old shortcut ``if len(data) <= 1: return data`` preserved the
@@ -677,10 +669,6 @@ def test_reduce_temporal_single_timestamp_gets_sentinel():
     merged cube later failed with "all input arrays must have the same shape"
     because the slices had different band counts.
     """
-    from titiler.openeo.processes.implementations.reduce import (
-        REDUCED_TEMPORAL_SENTINEL,
-    )
-
     single_ts = datetime(2019, 9, 7)
     cube_s1 = RasterStack.from_images(
         {
@@ -748,12 +736,13 @@ def test_reduce_temporal_single_timestamp_gets_sentinel():
 
     result = _run(pg, s1=cube_s1, s2=multi_ts_s2)
 
-    # Both reduced cubes must share REDUCED_TEMPORAL_SENTINEL → single merged slice
+    # Both reduced cubes have no temporal dimension → single merged slice
     assert len(result) == 1, (
         f"Expected 1 temporal slice after merging two reduced cubes, got {len(result)}. "
-        "The single-timestamp cube likely kept its original STAC key instead of the sentinel."
+        "The single-timestamp cube likely kept its temporal dimension."
     )
-    img = result[REDUCED_TEMPORAL_SENTINEL]
+    assert not result.has_temporal_dimension
+    img = result.first
     # 5 S2 bands + 1 S1 band = 6 total
     assert img.count == 6
     assert img.band_descriptions == ["B03", "B04", "B08", "B11", "B12", "vh"]
@@ -1144,7 +1133,7 @@ def test_before_after_merge_of_same_band_needs_no_resolver():
         ),
     )
 
-    # Both branches reduce to the sentinel key → one slice holding both bands
+    # Both branches have no temporal dimension → one slice holding both bands
     assert len(result) == 1
     img = result.first
     assert img.band_descriptions == ["vv_before", "vv_during"]

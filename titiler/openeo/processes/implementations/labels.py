@@ -21,7 +21,7 @@ from typing import Any, Dict, List, Optional, Sequence
 import numpy
 
 from .callbacks import DIMENSION_LABELS_PARAMETER
-from .data_model import _normalize_to_naive_utc
+from .dimensions import parse_temporal_label, to_naive_utc
 
 __all__ = [
     "callback_label",
@@ -39,7 +39,7 @@ def callback_label(label: Any) -> Any:
     datetimes from the date strings of a graph, so the two compare.
     """
     if isinstance(label, datetime):
-        return _normalize_to_naive_utc(label).replace(tzinfo=timezone.utc)
+        return to_naive_utc(label).replace(tzinfo=timezone.utc)
     return label
 
 
@@ -86,14 +86,10 @@ def callback_labels(
 
 def _temporal(value: Any) -> Optional[datetime]:
     """Return `value` as a naive UTC datetime, or None if it is not a date."""
-    if isinstance(value, datetime):
-        return _normalize_to_naive_utc(value)
-    if isinstance(value, str):
-        try:
-            return _normalize_to_naive_utc(datetime.fromisoformat(value))
-        except ValueError:
-            return None
-    return None
+    try:
+        return parse_temporal_label(value)
+    except ValueError:
+        return None
 
 
 def _label_equals(label: Any, wanted: Any) -> bool:
@@ -104,7 +100,7 @@ def _label_equals(label: Any, wanted: Any) -> bool:
     """
     if isinstance(label, datetime):
         other = _temporal(wanted)
-        return other is not None and _normalize_to_naive_utc(label) == other
+        return other is not None and to_naive_utc(label) == other
     if isinstance(label, (bool, numpy.bool_)) or isinstance(
         wanted, (bool, numpy.bool_)
     ):
