@@ -52,6 +52,27 @@ def test_exclude_collections_accepts_a_list_directly(backend_env):
 
 
 # ---------------------------------------------------------------------------
+# stac_forward_auth / asset_env_hook
+# ---------------------------------------------------------------------------
+
+
+def test_per_user_settings_default_off(backend_env):
+    backend_env.delenv("TITILER_OPENEO_STAC_FORWARD_AUTH", raising=False)
+    backend_env.delenv("TITILER_OPENEO_ASSET_ENV_HOOK", raising=False)
+    settings = BackendSettings(_env_file=None)
+    assert settings.stac_forward_auth is False
+    assert settings.asset_env_hook is None
+
+
+def test_per_user_settings_read_the_env(backend_env):
+    backend_env.setenv("TITILER_OPENEO_STAC_FORWARD_AUTH", "true")
+    backend_env.setenv("TITILER_OPENEO_ASSET_ENV_HOOK", "my_hooks:s3_env")
+    settings = BackendSettings(_env_file=None)
+    assert settings.stac_forward_auth is True
+    assert settings.asset_env_hook == "my_hooks:s3_env"
+
+
+# ---------------------------------------------------------------------------
 # PlanetaryComputerSettings
 # ---------------------------------------------------------------------------
 

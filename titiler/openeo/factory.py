@@ -9,7 +9,7 @@ from typing import Annotated, Any, Dict, List, Optional, Tuple
 import morecantile
 import pyproj
 from attrs import define, field
-from fastapi import Depends, HTTPException, Path, Query, Request
+from fastapi import Depends, Header, HTTPException, Path, Query, Request
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from openeo_pg_parser_networkx import ProcessRegistry
@@ -35,6 +35,7 @@ from .models import udp as udp_models
 from .models.auth import User
 from .processes.implementations.formats import encode_result, file_formats_document
 from .reader_requirements import plan_process_registry
+from .request_auth import get_asset_env_hook, get_request_token, set_request_token
 from .results_cache import make_results_cache
 from .services import ServicesStore, TileAssignmentStore, UdpStore
 from .settings import ApiSettings
@@ -216,7 +217,12 @@ class EndpointsFactory(BaseFactory):
 
         if self._uses_caller_parameters(service.get("process")):
             return {"Cache-Control": "no-store", "Vary": "Authorization"}, None
-        if get_scope(service.get("configuration")) != "public":
+        if get_scope(service.get("configuration")) != "public" or (
+            (self.stac_client.forward_auth or get_asset_env_hook() is not None)
+            and get_request_token() is not None
+        ):
+            # A public service read with a user's token (forwarded to the STAC
+            # API, or passed to the asset env hook) can show that user's data.
             return {
                 "Cache-Control": self.cache_tiles_private,
                 "Vary": "Authorization",
@@ -435,6 +441,30 @@ class EndpointsFactory(BaseFactory):
     def register_routes(self):  # noqa: C901
         """Register Routes."""
 
+        # Async on purpose: FastAPI runs a sync dependency in a threadpool copy
+        # of the context, so a token set there would not reach the endpoint.
+        # `self.auth.validate*` stay the sub-dependencies, so overriding them
+        # (`app.dependency_overrides`) still works.
+        async def validate(
+            user: User = Depends(self.auth.validate),
+            authorization: Optional[str] = Header(default=None),
+        ) -> User:
+            set_request_token(authorization)
+            return user
+
+        async def validate_optional(
+            user: Optional[User] = Depends(self.auth.validate_optional),
+            authorization: Optional[str] = Header(default=None),
+        ) -> Optional[User]:
+            set_request_token(authorization if user is not None else None)
+            return user
+
+        # Collections are public. With the token forwarded to the STAC API they
+        # authenticate optionally, so a logged-in user sees their own.
+        collection_dependencies = (
+            [Depends(validate_optional)] if self.stac_client.forward_auth else []
+        )
+
         ###########################################################################################
         # L1 - Minimal https://openeo.org/documentation/1.0/developers/profiles/api.html#l1-minimal
         ###########################################################################################
@@ -615,7 +645,7 @@ class EndpointsFactory(BaseFactory):
             },
             tags=["Account Management"],
         )
-        def openeo_me(user=Depends(self.auth.validate)):
+        def openeo_me(user=Depends(validate)):
             """Get information about the currently authenticated user."""
             return user
 
@@ -682,6 +712,7 @@ class EndpointsFactory(BaseFactory):
             response_model=openapi.Collections,
             response_model_exclude_none=True,
             operation_id="list-collections",
+            dependencies=collection_dependencies,
             responses={
                 200: {
                     "content": {
@@ -712,6 +743,7 @@ class EndpointsFactory(BaseFactory):
             response_model=openapi.Collection,
             response_model_exclude_none=True,
             operation_id="describe-collection",
+            dependencies=collection_dependencies,
             responses={
                 200: {
                     "content": {
@@ -755,6 +787,7 @@ class EndpointsFactory(BaseFactory):
             response_class=JSONResponse,
             summary="Metadata filters for a specific dataset",
             operation_id="list-collection-queryables",
+            dependencies=collection_dependencies,
             responses={
                 200: {
                     "content": {
@@ -823,7 +856,7 @@ class EndpointsFactory(BaseFactory):
             },
             tags=["Secondary Services"],
         )
-        def openeo_services(request: Request, user=Depends(self.auth.validate)):
+        def openeo_services(request: Request, user=Depends(validate)):
             """Lists all secondary web services."""
             services = self.services_store.get_user_services(user.user_id)
 
@@ -929,7 +962,7 @@ class EndpointsFactory(BaseFactory):
             service_id: str = Path(
                 description="A per-backend unique identifier of the secondary web service, generated by the back-end during creation. MUST match the specified pattern.",
             ),
-            user=Depends(self.auth.validate),
+            user=Depends(validate),
         ):
             """Lists all information about a secondary web service."""
             from titiler.openeo.services.auth import get_scope
@@ -986,7 +1019,7 @@ class EndpointsFactory(BaseFactory):
                 100, ge=0, description="Maximum number of UDPs to return"
             ),
             offset: int = Query(0, ge=0, description="Offset for pagination"),
-            user=Depends(self.auth.validate),
+            user=Depends(validate),
         ):
             """List UDPs for the authenticated user."""
             udps = self.udp_store.list_udps(
@@ -1029,7 +1062,7 @@ class EndpointsFactory(BaseFactory):
         )
         def get_udp(
             process_graph_id: str,
-            user=Depends(self.auth.validate),
+            user=Depends(validate),
         ):
             """Return full UDP definition for the authenticated user."""
             udp = self.udp_store.get_udp(user_id=user.user_id, udp_id=process_graph_id)
@@ -1064,7 +1097,7 @@ class EndpointsFactory(BaseFactory):
         )
         def delete_udp(
             process_graph_id: str,
-            user=Depends(self.auth.validate),
+            user=Depends(validate),
         ):
             """Delete a UDP for the authenticated user."""
             try:
@@ -1087,7 +1120,7 @@ class EndpointsFactory(BaseFactory):
         )
         def validate_process_graph(
             body: udp_models.ProcessGraphValidation,
-            user=Depends(self.auth.validate_optional),
+            user=Depends(validate_optional),
         ):
             """Validate a process graph without executing it."""
             errors: List[Dict[str, Any]] = []
@@ -1220,7 +1253,7 @@ class EndpointsFactory(BaseFactory):
         def upsert_udp(
             process_graph_id: str,
             body: udp_models.UserProcess,
-            user=Depends(self.auth.validate),
+            user=Depends(validate),
         ):
             """Create or replace a UDP for the authenticated user."""
             data = body.model_dump(exclude_none=True)
@@ -1396,7 +1429,7 @@ class EndpointsFactory(BaseFactory):
         def openeo_service_create(
             request: Request,
             body: openapi.ServiceInput,
-            user=Depends(self.auth.validate),
+            user=Depends(validate),
         ):
             """Creates a new secondary web service."""
             service_def = body.model_dump(mode="json")
@@ -1455,7 +1488,7 @@ class EndpointsFactory(BaseFactory):
             service_id: str = Path(
                 description="A per-backend unique identifier of the secondary web service.",
             ),
-            user=Depends(self.auth.validate),
+            user=Depends(validate),
         ):
             """Deletes all data related to this secondary web service."""
             service = self.services_store.get_service(service_id)
@@ -1500,7 +1533,7 @@ class EndpointsFactory(BaseFactory):
             service_id: str = Path(
                 description="A per-backend unique identifier of the secondary web service.",
             ),
-            user=Depends(self.auth.validate),
+            user=Depends(validate),
         ):
             """Updates an existing secondary web service.
 
@@ -1714,7 +1747,7 @@ class EndpointsFactory(BaseFactory):
         def openeo_result(
             request: Request,
             body: openapi.ResultRequest,
-            user=Depends(self.auth.validate),
+            user=Depends(validate),
         ):
             """Executes a user-defined process directly (synchronously) and the result will be
             downloaded in the format specified in the process graph.
@@ -1811,7 +1844,7 @@ class EndpointsFactory(BaseFactory):
                     description="Row (Y) index of the tile on the selected TileMatrix. It cannot exceed the MatrixWidth-1 for the selected TileMatrix.",
                 ),
             ],
-            user=Depends(self.auth.validate_optional),
+            user=Depends(validate_optional),
         ):
             """Create map tile.
 

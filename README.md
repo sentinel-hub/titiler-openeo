@@ -55,6 +55,7 @@ Configuration settings can be provided via environment variables. The following 
 - TITILER_OPENEO_STAC_API_URL: URL of the STAC API with the collections to be used
 - TITILER_OPENEO_STORE_URL: URL of the openEO service/UDP store json file
 - TITILER_OPENEO_AUTH_USERS: basic auth users, as a JSON object keyed by username (e.g. `'{"user1": {"password": "pass1"}}'`). Required with basic auth, the default method: there is no built-in user, and the API refuses to start without one. `.env.eoapi` sets a local development user; the other sample files have a placeholder to fill in. See the [Admin Guide](https://sentinel-hub.github.io/titiler-openeo/admin-guide/#authentication) for OpenID Connect.
+- TITILER_OPENEO_STAC_FORWARD_AUTH / TITILER_OPENEO_ASSET_ENV_HOOK: opt-in access to per-user private STAC data and files: forward the caller's token to the STAC API, and set per-user GDAL credentials with a hook. See [Per-user data access](https://sentinel-hub.github.io/titiler-openeo/per-user-data-access/).
 
 In this repository, 3 `.env` sample files are provided:
 

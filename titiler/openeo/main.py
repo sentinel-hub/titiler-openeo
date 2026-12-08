@@ -17,6 +17,7 @@ from .factory import EndpointsFactory
 from .health import register_health_endpoints
 from .middleware import DynamicCacheControlMiddleware, UnhandledExceptionMiddleware
 from .processes import PROCESS_SPECIFICATIONS, process_registry
+from .request_auth import load_asset_env_hook, set_asset_env_hook
 from .services import get_store, get_tile_store, get_udp_store
 from .settings import ApiSettings, AuthSettings, BackendSettings, SigningSettings
 from .stacapi import LoadCollection, LoadStac, stacApiBackend
@@ -40,6 +41,7 @@ except Exception as err:
 stac_client = stacApiBackend(
     str(backend_settings.stac_api_url),
     exclude_collections=backend_settings.exclude_collections,
+    forward_auth=backend_settings.stac_forward_auth,
 )  # type: ignore
 service_store = get_store(str(backend_settings.store_url))
 udp_store = get_udp_store(str(backend_settings.store_url))
@@ -55,6 +57,10 @@ auth = get_auth(auth_settings, store=service_store)
 # S2.3, issue #377). `None` for every deployment that needs none, which is the
 # unchanged path.
 signer_key = SigningSettings().asset_signer or None
+
+# The per-user asset environment hook, imported once. `None` (unset) leaves
+# every read as it was.
+set_asset_env_hook(load_asset_env_hook(backend_settings.asset_env_hook))
 
 
 def create_app():

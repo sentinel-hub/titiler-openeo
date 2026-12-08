@@ -71,6 +71,7 @@ from .reader import (
     _item_datetime,
     _reader,
 )
+from .request_auth import bind_request_token, get_request_token, token_cache_key
 from .settings import CacheSettings, ProcessingSettings, PySTACSettings
 from .signing import stamp_signer_key
 
@@ -85,6 +86,10 @@ collection_cache: TTLCache = TTLCache(
     maxsize=cache_config.maxsize, ttl=cache_config.ttl
 )
 queryables_cache: TTLCache = TTLCache(
+    maxsize=cache_config.maxsize, ttl=cache_config.ttl
+)
+#: One PySTAC client per token (by sha256), when `forward_auth` is set.
+token_clients_cache: TTLCache = TTLCache(
     maxsize=cache_config.maxsize, ttl=cache_config.ttl
 )
 
@@ -426,19 +431,47 @@ class stacApiBackend:
 
     url: str = field()
     exclude_collections: list = field(factory=list)
+    #: Send the request's access token to the STAC API, and key the caches by
+    #: it. Set only for the deployment's own STAC API (`main.py`), never for a
+    #: URL a user names in `load_stac`, which would receive the token.
+    forward_auth: bool = field(default=False)
     _client_cache: Client = field(default=None, init=False)
+
+    def _open_client(self, headers: Optional[Dict[str, str]] = None) -> Client:
+        stac_api_io = StacApiIO(
+            headers=headers,
+            max_retries=Retry(
+                total=pystac_settings.retry,
+                backoff_factor=pystac_settings.retry_factor,
+            ),
+        )
+        return Client.open(self.url, stac_io=stac_api_io)
+
+    @cached(  # type: ignore
+        token_clients_cache,
+        key=lambda self, token: hashkey(self.url, token_cache_key(token)),
+        lock=Lock(),
+    )
+    def _token_client(self, token: str) -> Client:
+        """Return a PySTAC-Client that sends ``token`` to the STAC API."""
+        return self._open_client({"Authorization": f"Bearer {token}"})
+
+    def _auth_key_part(self) -> Tuple:
+        """Cache-key part for the caller: empty unless `forward_auth` is set."""
+        if not self.forward_auth:
+            return ()
+        token = get_request_token()
+        return (token and token_cache_key(token),)
 
     @property
     def client(self) -> Client:
-        """Return a PySTAC-Client."""
+        """Return a PySTAC-Client (one per token when `forward_auth` is set)."""
+        token = get_request_token() if self.forward_auth else None
+        if token is not None:
+            return self._token_client(token)
+
         if not self._client_cache:
-            stac_api_io = StacApiIO(
-                max_retries=Retry(
-                    total=pystac_settings.retry,
-                    backoff_factor=pystac_settings.retry_factor,
-                ),
-            )
-            self._client_cache = Client.open(self.url, stac_io=stac_api_io)
+            self._client_cache = self._open_client()
         return self._client_cache
 
     def ping(self, timeout: float = 2.0) -> None:
@@ -451,7 +484,7 @@ class stacApiBackend:
 
     @cached(  # type: ignore
         collections_cache,
-        key=lambda self, **kwargs: hashkey(self.url, **kwargs),
+        key=lambda self, **kwargs: hashkey(self.url, *self._auth_key_part(), **kwargs),
         lock=Lock(),
     )
     def get_collections(self, **kwargs) -> List[Dict]:
@@ -707,7 +740,7 @@ class stacApiBackend:
     @cached(  # type: ignore
         collection_cache,
         key=lambda self, collection_id, **kwargs: hashkey(
-            self.url, collection_id, **kwargs
+            self.url, *self._auth_key_part(), collection_id, **kwargs
         ),
         lock=Lock(),
     )
@@ -728,7 +761,7 @@ class stacApiBackend:
     @cached(  # type: ignore
         queryables_cache,
         key=lambda self, collection_id, **kwargs: hashkey(
-            self.url, collection_id, **kwargs
+            self.url, *self._auth_key_part(), collection_id, **kwargs
         ),
         lock=Lock(),
     )
@@ -1843,9 +1876,11 @@ class LoadStac:
         bounds_crs = dimensions["bounds_crs"]
         output_crs = dimensions["crs"]
 
+        # Default threads: rio_tiler's pool does not copy the context, so the
+        # reader is bound to the request's token here.
         img, _ = mosaic_reader(
             items,
-            _reader,
+            bind_request_token(_reader),
             bbox,
             bounds_crs=bounds_crs,
             dst_crs=output_crs,

@@ -50,6 +50,7 @@ nav:
   - Administrator Guide:
     - Overview: "admin-guide.md"
     - OpenID Connect: "openid-connect.md"
+    - Per-user Data Access: "per-user-data-access.md"
   - Deployment:
     - Local Setup: "local-setup.md"
     - Microsoft Planetary Computer: "planetary-computer.md"

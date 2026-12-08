@@ -54,6 +54,7 @@ from .bandsources import (
 )
 from .cancellation import cancellable_sleep, raise_if_cancelled
 from .errors import OutputLimitExceeded
+from .request_auth import asset_env, get_request_token
 from .scaleoffset import PLUGINS as SCALE_OFFSET_PLUGINS
 from .scaleoffset import ProductScaleOffset, ScaleOffsetPlugin, find_metadata_asset
 from .settings import ProcessingSettings
@@ -248,8 +249,11 @@ def _item_has_untrustworthy_proj(
         if not href or href.lower().endswith(_NON_RASTER_HREF_SUFFIXES):
             continue
 
-        if _is_asset_gcp_referenced(href):
-            return True
+        # Outside `_is_asset_gcp_referenced`, which swallows errors: a hook's
+        # `HTTPException` must reach the client.
+        with rasterio.Env(**asset_env(href, get_request_token())):
+            if _is_asset_gcp_referenced(href):
+                return True
 
     return False
 
@@ -346,6 +350,12 @@ class SimpleSTACReader(MultiBaseReader):
     #: item -- means "this deployment needs no credential on its hrefs".
     signer: Optional[HrefSigner] = attr.ib(init=False, default=None)
 
+    #: The access token of the request this reader was built for, or ``None``.
+    #: Read once here: `multi_arrays` calls `_get_asset_info` on rio_tiler's
+    #: worker threads, which do not see the request's context
+    #: (`titiler/openeo/request_auth.py`). Passed to the asset env hook.
+    _request_token: Optional[str] = attr.ib(init=False, default=None)
+
     #: Derived band names this item's own assets resolve to, precomputed once
     #: (pure, no I/O -- regex matching over `self.input.assets`) so
     #: `_get_asset_info` and the mask-inheritance post-step in `_reader()`
@@ -382,6 +392,7 @@ class SimpleSTACReader(MultiBaseReader):
         # below opens an asset for real, and must see the same credential the
         # pixels will be read with (ADR 0005 S1.1).
         self.signer = signer_for_item(self.input)
+        self._request_token = get_request_token()
 
         self.assets = self.input.get_assets().keys()
         if not self.assets:
@@ -517,13 +528,23 @@ class SimpleSTACReader(MultiBaseReader):
                 )
             reader_options["sibling_href"] = _resolve_asset_href(sibling, self.signer)
 
-        return AssetInfo(
+        info = AssetInfo(
             url=_resolve_asset_href(annotation_asset, self.signer),
             name=asset_name,
             media_type=annotation_asset.media_type,
             reader_options=reader_options,
             method_options={},
         )
+        self._add_hook_env(info)
+        return info
+
+    def _add_hook_env(self, info: AssetInfo) -> None:
+        """Merge the asset env hook's options for ``info["url"]`` into its env.
+
+        Without a hook, ``info`` is left as it was (no ``env`` key added).
+        """
+        if env := asset_env(info["url"], self._request_token):
+            info["env"] = {**info.get("env", {}), **env}
 
     def _get_asset_info(self, asset: AssetType) -> AssetInfo:  # noqa: C901
         """Custom version of rio_tiler.io.stac.STACReader()._get_asset_info
@@ -586,6 +607,8 @@ class SimpleSTACReader(MultiBaseReader):
         # https://github.com/stac-extensions/file
         if head := extras.get("file:header_size"):
             info["env"] = {"GDAL_INGESTED_BYTES_AT_OPEN": head}
+
+        self._add_hook_env(info)
 
         # https://github.com/stac-extensions/raster
         if bands := (extras.get("bands") or extras.get("raster:bands")):

@@ -348,6 +348,21 @@ class BackendSettings(BaseSettings):
         default_factory=list,
         description="List of collection IDs to exclude from the API (e.g. non-compliant STAC collections).",
     )
+    stac_forward_auth: bool = Field(
+        default=False,
+        description=(
+            "Forward the caller's access token to the STAC API as "
+            "`Authorization: Bearer <token>`, and cache STAC results per token."
+        ),
+    )
+    asset_env_hook: Optional[str] = Field(
+        default=None,
+        description=(
+            "Import path `module:function` of a hook called as "
+            "`hook(href, token) -> dict` for every asset read; the dict is "
+            "added to the GDAL environment of that read."
+        ),
+    )
 
     model_config = SettingsConfigDict(
         env_prefix="TITILER_OPENEO_",

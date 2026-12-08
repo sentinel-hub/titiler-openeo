@@ -5,12 +5,14 @@ from typing import Dict, Optional, Union
 
 import numpy
 import pystac
+import rasterio
 from pystac.extensions.projection import ProjectionExtension
 from rio_tiler.constants import WGS84_CRS
 from rio_tiler.io import COGReader
 from rio_tiler.tasks import create_tasks
 
 from ...reader import _reader
+from ...request_auth import asset_env, get_request_token
 from ...settings import SigningSettings
 from ...signing import get_signer, stamp_signer_key
 from .data_model import RasterStack
@@ -59,7 +61,9 @@ def load_url(
     # Get metadata from COG to build the item and set dimensions and CRS. This
     # open is outside any reader, so it signs the href itself.
     signer = get_signer(signer_key)
-    with COGReader(signer(url) if signer else url) as cog:
+    href = signer(url) if signer else url
+    # The same per-user environment the pixel read gets in `SimpleSTACReader`.
+    with rasterio.Env(**asset_env(href, get_request_token())), COGReader(href) as cog:
         cog_width = cog.dataset.width
         cog_height = cog.dataset.height
         cog_crs = cog.dataset.crs
