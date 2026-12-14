@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.22.1 (2026-12-14)
+
+## What's Changed
+* chore(main): release titiler-openeo-chart 4.1.0 by @github-actions[bot] in https://github.com/sentinel-hub/titiler-openeo/pull/525
+* chore(deps): bump soupsieve from 2.9 to 4.0 by @dependabot[bot] in https://github.com/sentinel-hub/titiler-openeo/pull/550
+* chore(deps): bump mistune from 3.3.3 to 3.3.4 by @dependabot[bot] in https://github.com/sentinel-hub/titiler-openeo/pull/549
+* chore(deps): bump the all group across 1 directory with 2 updates by @dependabot[bot] in https://github.com/sentinel-hub/titiler-openeo/pull/548
+
+
+**Full Changelog**: https://github.com/sentinel-hub/titiler-openeo/compare/v0.22.0...v0.22.1
+
 ## 0.22.0 (2026-12-03)
 
 ## What's Changed
