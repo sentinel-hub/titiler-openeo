@@ -53,7 +53,7 @@ from rasterio.features import bounds as geometry_bounds
 from rasterio.features import rasterize
 
 from ...errors import DimensionNotAvailable  # noqa: F401 (imported from here)
-from ...errors import GeometriesOverlap, ProcessParameterInvalid
+from ...errors import FeatureUnsupported, GeometriesOverlap, ProcessParameterInvalid
 from .callbacks import recompute_each_call
 from .data_model import ImageData, RasterStack
 from .dimensions import TEMPORAL_TYPE, label_dimension_type, placeholder_band_names
@@ -294,11 +294,25 @@ def _apply_temporal_dimension(
     # If target_dimension is None, preserve the temporal dimension with processed values
     # Create a new stack with the same keys but processed data
     if target_dimension is None:
-        # The result should have shape (n_times, bands, height, width)
-        if result_array.shape[0] != len(data):
+        # A process that gives one value along `t` (for example `mean`) drops
+        # the leading axis: (bands, height, width). Never read the bands axis
+        # as the temporal axis, also when the two have the same size.
+        if result_array.ndim == stacked.ndim - 1:
+            result_array = result_array[numpy.newaxis, ...]
+        if result_array.ndim != stacked.ndim:
             raise ValueError(
-                f"The process must return an array with the same temporal dimension size. "
-                f"Expected {len(data)}, got {result_array.shape[0]}"
+                "The process must return an array of shape (values, bands, height, "
+                f"width) for temporal dimension processing, got {result_array.shape}."
+            )
+        if result_array.shape[0] != len(data):
+            # The specification gives integer labels 0..n-1 to the temporal
+            # dimension; the temporal labels of a raster cube are dates.
+            raise FeatureUnsupported(
+                f"apply_dimension: the process gives {result_array.shape[0]} "
+                f"value(s) along the temporal dimension for {len(data)} date(s). "
+                "A raster data cube cannot have temporal labels that are not "
+                "dates. Use reduce_dimension for one value, or apply_dimension "
+                "with a target_dimension."
             )
 
         result = {}
@@ -309,7 +323,7 @@ def _apply_temporal_dimension(
                 crs=first_ref.crs,
                 bounds=first_ref.bounds,
                 band_descriptions=_dimension_labels(
-                    first_ref.band_names, _band_count(result_array[i])
+                    data.band_labels(), _band_count(result_array[i])
                 ),
                 metadata={
                     "applied_dimension": "temporal",
@@ -461,9 +475,7 @@ def _apply_spectral_dimension_stack(
     transposed = numpy.moveaxis(stacked, 1, 0)  # (bands, time, height, width)
 
     # The callback's data is a labeled array: its labels are the band names.
-    band_labels = _band_labels(
-        data.band_names or images[0].band_descriptions, transposed.shape[0]
-    )
+    band_labels = data.band_labels_for(transposed.shape[0])
     result_array = process(
         transposed,
         positional_parameters=positional_parameters,
@@ -496,9 +508,7 @@ def _apply_spectral_dimension_stack(
         )
 
     # The band labels are preserved only when the band count is unchanged.
-    labels = _dimension_labels(
-        data.band_names or images[0].band_descriptions, per_time.shape[1]
-    )
+    labels = _dimension_labels(data.band_labels(), per_time.shape[1])
     result = {}
     for i, (key, img) in enumerate(zip(keys, images)):
         result[key] = ImageData(
@@ -770,7 +780,7 @@ def apply_polygon(
         dtypes.append(numpy.asarray(mask_value).dtype)
     dtype = numpy.result_type(*dtypes)
     # The labels of the input: the dates and the band names.
-    band_names = images[0].band_descriptions
+    band_names = data.band_labels_for(count, images[0])
     out: Dict[Any, ImageData] = {}
     for d, key in enumerate(keys):
         out_data = numpy.full(

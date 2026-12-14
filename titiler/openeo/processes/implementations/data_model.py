@@ -435,8 +435,11 @@ class RasterStack(Dict[datetime, ImageData]):
         """List of band names."""
         return self._band_names
 
-    def _names(self) -> Dict[str, Optional[str]]:
-        """Return the names of the temporal and bands dimensions, by type."""
+    def dimension_names_by_type(self) -> Dict[str, Optional[str]]:
+        """Return the names of the temporal and bands dimensions, by type.
+
+        The bands name is None for a cube without a bands dimension.
+        """
         names: Dict[str, Optional[str]] = {
             TEMPORAL_TYPE: TEMPORAL_DIMENSION,
             BANDS_TYPE: BANDS_DIMENSION,
@@ -450,7 +453,7 @@ class RasterStack(Dict[datetime, ImageData]):
         A `bands` name of None removes the bands dimension: the slices keep
         their one band axis. Returns the stack itself.
         """
-        current = self._names()
+        current = self.dimension_names_by_type()
         for kind, name in names.items():
             if kind not in current:
                 raise ValueError(f"Unknown dimension type '{kind}'")
@@ -462,13 +465,13 @@ class RasterStack(Dict[datetime, ImageData]):
 
     def copy_dimension_names(self, other: "RasterStack") -> "RasterStack":
         """Set the dimension names of `other` on this stack. Returns the stack."""
-        self._dimension_names = dict(other._names())
+        self._dimension_names = dict(other.dimension_names_by_type())
         return self
 
     @property
     def has_bands_dimension(self) -> bool:
         """Return False if the bands dimension was removed (ADR 0016 §2.5)."""
-        return self._names()[BANDS_TYPE] is not None
+        return self.dimension_names_by_type()[BANDS_TYPE] is not None
 
     @property
     def has_temporal_dimension(self) -> bool:
@@ -481,7 +484,7 @@ class RasterStack(Dict[datetime, ImageData]):
 
     def dimension_names(self) -> Tuple[str, ...]:
         """Return the names of the dimensions (ADR 0016 §2.2)."""
-        names = self._names()
+        names = self.dimension_names_by_type()
         result: Tuple[str, ...] = (X_DIMENSION, Y_DIMENSION)
         temporal, bands = names[TEMPORAL_TYPE], names[BANDS_TYPE]
         if self.has_temporal_dimension and temporal is not None:
@@ -500,7 +503,7 @@ class RasterStack(Dict[datetime, ImageData]):
             raise DimensionNotAvailable(name)
         if name in (X_DIMENSION, Y_DIMENSION):
             return SPATIAL_TYPE
-        names = self._names()
+        names = self.dimension_names_by_type()
         return TEMPORAL_TYPE if name == names[TEMPORAL_TYPE] else BANDS_TYPE
 
     def dimension_labels(self, name: str) -> List[Any]:
@@ -518,7 +521,7 @@ class RasterStack(Dict[datetime, ImageData]):
         if kind == TEMPORAL_TYPE:
             return list(self._keys)
         if kind == BANDS_TYPE:
-            return self._band_labels()
+            return self.band_labels()
         if self._bounds is None or not self._width or not self._height:
             return []
         west, south, east, north = self._bounds
@@ -528,8 +531,19 @@ class RasterStack(Dict[datetime, ImageData]):
         step = (north - south) / self._height
         return [north - (j + 0.5) * step for j in range(self._height)]
 
-    def _band_labels(self) -> List[str]:
-        """Return the band names: the stack's, else those of the first slice."""
+    def band_labels(self) -> List[str]:
+        """Return the labels of the bands dimension (ADR 0016 §2.2).
+
+        This is the one source of the band names: a process reads them here,
+        not from the `band_descriptions` of a slice. The slices get them when
+        they are realized. A cube without a bands dimension (for example after
+        `reduce_dimension` over the bands) gives an empty list.
+
+        A stack without names (a reader that gives none) takes them from its
+        first slice, else `b1`, `b2`...
+        """
+        if not self.has_bands_dimension:
+            return []
         if self._band_names:
             return list(self._band_names)
         if not self._keys:
@@ -539,6 +553,21 @@ class RasterStack(Dict[datetime, ImageData]):
             return list(ref.band_names)
         first = self.first
         return list(first.band_descriptions or placeholder_band_names(first.count))
+
+    def band_labels_for(
+        self, count: int, image: Optional[ImageData] = None
+    ) -> List[str]:
+        """Return `count` band names for a slice or an array of this cube.
+
+        The labels of the bands dimension if there are `count` of them. Else
+        (the declared band names do not match the read bands, for example a
+        multi-band asset) the names of `image`, else `b1`, `b2`...
+        """
+        labels = self.band_labels()
+        if len(labels) == count:
+            return labels
+        names = list(image.band_descriptions or []) if image is not None else []
+        return names if len(names) == count else placeholder_band_names(count)
 
     def get_image_ref(self, key: datetime) -> Optional[ImageRef]:
         """Get the ImageRef for a given timestamp key.

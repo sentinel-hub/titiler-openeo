@@ -287,7 +287,8 @@ def test_empty_date_group_is_skipped_not_fatal(monkeypatch, empty_day):
     assert [k.day for k in stack.keys()] == kept
     assert img.metadata["original_keys"] == [f"2021-01-0{day} 00:00:00" for day in kept]
     for band, day in enumerate(kept):
-        assert img.band_descriptions[band] == f"2021-01-0{day} 00:00:00"
+        # ADR 0016 §2.7: `<RFC 3339 date>_<band>`.
+        assert img.band_descriptions[band] == f"2021-01-0{day}T00:00:00Z_B01"
         assert int(img.array[band, 0, 0]) == day
     with pytest.raises(KeyError):
         stack[datetime(2021, 1, empty_day)]

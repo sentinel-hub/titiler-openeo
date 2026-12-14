@@ -783,7 +783,7 @@ def _carry_dimension_names(data: Any, result: Any) -> None:
         or data._dimension_names is None
     ):
         return
-    names = dict(data._names())
+    names = data.dimension_names_by_type()
     if names[BANDS_TYPE] is None and len(result.band_names) > 1:
         # The result has more than one band, so it has a bands dimension.
         names[BANDS_TYPE] = BANDS_DIMENSION

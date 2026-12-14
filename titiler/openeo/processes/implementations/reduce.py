@@ -57,7 +57,6 @@ from .dimensions import (
     BANDS_TYPE,
     TEMPORAL_TYPE,
     label_dimension_type,
-    placeholder_band_names,
     require_temporal_dimension,
 )
 from .labels import callback_label_list
@@ -258,10 +257,11 @@ def apply_pixel_selection(
     pixsel_method.count = first_img.count
     crs = first_ref.crs
     bounds = first_ref.bounds
+    # The stack is the one source of the band names (ADR 0016 §2.2).
     band_names = (
-        list(first_img.band_descriptions)
-        if first_img.band_descriptions
-        else first_ref.band_names
+        data.band_labels_for(first_img.count, first_img)
+        if isinstance(data, RasterStack)
+        else list(first_img.band_descriptions or [])
     )
 
     # Set the aggregated cutline mask
@@ -358,7 +358,9 @@ def _reduce_temporal_dimension(
         assets=[first_key],
         crs=first_ref.crs,
         bounds=first_ref.bounds,
-        band_descriptions=first_ref.band_names,
+        band_descriptions=data.band_labels_for(
+            reduced_array.shape[0] if reduced_array.ndim == 3 else 1
+        ),
         metadata={
             "reduced_dimension": "temporal",
             "reduction_method": getattr(reducer, "__name__", "custom_reducer"),
@@ -479,9 +481,6 @@ def _reduce_spectral_dimension_stack(
                 {
                     "crs": img.crs,
                     "bounds": img.bounds,
-                    "band_descriptions": img.band_descriptions
-                    if img.band_descriptions is not None
-                    else [],
                     "assets": [key],
                 }
             )
@@ -517,9 +516,7 @@ def _reduce_spectral_dimension_stack(
     # Expected output shape: (time, height, width) for full reduction
     #                    or: (reduced_bands, time, height, width) for partial reduction
     # The reducer's data is a labeled array: its labels are the band names.
-    band_names = data.band_names or metadata_list[0]["band_descriptions"]
-    if len(band_names) != transposed_data.shape[0]:
-        band_names = placeholder_band_names(transposed_data.shape[0])
+    band_names = data.band_labels_for(transposed_data.shape[0])
     reduced_data = call_reducer(
         reducer,
         transposed_data,
@@ -573,16 +570,11 @@ def _reduce_spectral_dimension_stack(
         else:
             time_slice_data = final_data
 
-        # Adjust band_names to match output band count
-        # If band count changed, clear band_names to avoid mismatches
-        output_band_names = []
-        if (
-            not spectral_dimension_eliminated
-            and num_output_bands > 0
-            and meta["band_descriptions"]
-            and len(meta["band_descriptions"]) == num_output_bands
-        ):
-            output_band_names = meta["band_descriptions"]
+        # The input labels describe the output only if the band count is
+        # unchanged; else the bands get no names (placeholders).
+        output_band_names: List[str] = []
+        if not spectral_dimension_eliminated and len(band_names) == num_output_bands:
+            output_band_names = band_names
 
         result[key] = ImageData(
             time_slice_data,

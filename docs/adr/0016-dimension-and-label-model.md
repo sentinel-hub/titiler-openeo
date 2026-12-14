@@ -168,6 +168,15 @@ cube.dimension_labels(name) -> List[Any]
   slice is realized (as `_label_bands` does now), never read back. A process
   that changes the bands gives the new names to the stack. When it cannot
   name them, it uses `placeholder_band_names`.
+  - The processes read the names with `RasterStack.band_labels()` (empty for
+    a cube without a bands dimension) or `band_labels_for(count, image)`.
+  - Two fallbacks stay. A stack without names takes them from its first
+    slice. When the declared names do not match the read bands (a multi-band
+    asset declared as one band), `band_labels_for` gives the names of the
+    slice, else placeholders.
+  - `merge_cubes` reads `has_bands_dimension`, not the slice names, to find a
+    cube without a bands dimension. Bands without any name (on the stack and
+    on the slice) are still merged as a cube without a bands dimension.
 - The labels of `x` and `y` are the coordinates of the pixel centers, in the
   cube CRS, from `bounds`, `width` and `height`. No pixel is read.
 
@@ -301,8 +310,12 @@ cube:
 
 ### 2.7 Outputs keep the band names
 
-The GTiff encoder writes `RasterStack.band_names` as the band descriptions.
-The other raster encoders (PNG, JPEG) have no place for them.
+The GTiff encoder writes the band labels as the band descriptions.
+rio-tiler `render` cannot write them, so the encoder writes the GTiff with
+rasterio (same profile, pixels and nodata). A cube with more than one date
+gives one band for each date and band: `<date>_<band>`, with the date in
+RFC 3339 (§2.3). A cube without a bands dimension gives `<date>` only. The
+other raster encoders (PNG, JPEG) have no place for the names.
 
 ---
 
@@ -329,6 +342,13 @@ The other raster encoders (PNG, JPEG) have no place for them.
     type `spatial` gives `FeatureUnsupported`.
   - After `reduce_dimension(bands)`, the cube has no bands dimension
     (`dimension_labels(bands)` gives `DimensionNotAvailable`).
+  - `apply_dimension(dimension="t")` without `target_dimension`, with a
+    process that changes the number of values, gives `FeatureUnsupported`
+    (§6, decision 5). Before, it gave a `ValueError` (500), or wrong data
+    when the number of bands was the number of dates.
+  - A GTiff with more than one date names its bands `<RFC 3339 date>_<band>`.
+    Before, the date was `2024-01-01 00:00:00`, and a single-band slice gave
+    the date only.
 - The tests of #436, #438, #458 and #459 must still pass.
 - `RasterStack` keeps its dict storage and its lazy slices. The refactor
   does not change how data is read or streamed.
@@ -382,3 +402,8 @@ PR 2 closes the bug of §1.1. It needs only PR 1, not PR 3.
 4. **`rename_dimension` of `x`, `y` and `geometry` (§2.5).**
    `FeatureUnsupported` for now. Support can come later, after the encoders
    and the spatial processes read the names from the cube.
+5. **`apply_dimension` over `t` with another number of values (§3).** The
+   specification gives the integer labels `0`…`n-1` to `t`; the temporal
+   labels of a raster cube are dates. `FeatureUnsupported` for now, with a
+   hint to use `reduce_dimension` or `target_dimension`. The same number of
+   values keeps the dates. (Answered during PR 6.)
