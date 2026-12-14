@@ -13,12 +13,13 @@ cannot be vectorized, wrap the callback with :func:`recompute_each_call`.
 """
 
 import inspect
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, Optional, Sequence
 
-# Named parameter that ``apply_dimension`` sets to the labels of the dimension,
-# so that a callback process (e.g. ``array_interpolate_linear``) can use the
-# labels of its labeled array. The leading underscore keeps it out of the way of
-# real process parameters.
+# Named parameter that ``reduce_dimension`` and ``apply_dimension`` set to the
+# labels of the dimension, so that a callback process (``array_element``,
+# ``array_labels``, ``array_interpolate_linear``...) can use the labels of its
+# labeled array (ADR 0016 §2.4, see labels.py). The leading underscore keeps it
+# out of the way of real process parameters.
 DIMENSION_LABELS_PARAMETER = "_dimension_labels"
 
 
@@ -132,6 +133,7 @@ def call_reducer(
     data: Any,
     context: Optional[Any] = None,
     named_parameters: Optional[Dict[str, Any]] = None,
+    labels: Optional[Sequence[Any]] = None,
 ) -> Any:
     """Call a reducer callback with ``data`` and, if given, ``context``.
 
@@ -142,15 +144,18 @@ def call_reducer(
     forwarded too, with ``data`` and ``context`` on top. A plain Python reducer
     gets ``context`` as a keyword argument, and only ``data`` when there is no
     context.
+
+    ``labels`` are the labels of ``data`` along its first axis, in the form
+    that a callback gets (``labels.callback_label``). A callback graph gets
+    them in ``DIMENSION_LABELS_PARAMETER``; a plain Python reducer does not.
     """
-    if context is None and not named_parameters:
+    if context is None and not named_parameters and labels is None:
         return reducer(data=data)
     if not _accepts_named_parameters(reducer):
         if context is None:
             return reducer(data=data)
         return reducer(data=data, context=context)
-    return reducer(
-        data=data,
-        context=context,
-        named_parameters={**(named_parameters or {}), "data": data, "context": context},
-    )
+    parameters = {**(named_parameters or {}), "data": data, "context": context}
+    if labels is not None:
+        parameters[DIMENSION_LABELS_PARAMETER] = list(labels)
+    return reducer(data=data, context=context, named_parameters=parameters)
