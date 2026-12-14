@@ -662,7 +662,7 @@ def _encode_geoparquet(data: Any, fmt: "OutputFormat", options: Dict) -> bytes:
                 "crs": ProjCRS.from_user_input(records.crs.to_wkt()).to_json_dict(),
                 **(
                     {"bbox": [float(b) for b in shapely.total_bounds(present)]}
-                    if present
+                    if any(not g.is_empty for g in present)
                     else {}
                 ),
             }

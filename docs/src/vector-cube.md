@@ -76,6 +76,12 @@ in the openEO Python client (`DataCube.raster_to_vector()`,
 | `apply_polygon` | Runs a process once for each polygon, on a sub-cube cropped to the polygon, with `mask_value` outside it. Pixels outside all polygons get `mask_value`. Overlapping polygons give `GeometriesOverlap`. |
 | `mask_polygon` | A vector data cube is accepted as the mask. |
 
+`aggregate_spatial` keeps the input order and properties of all geometries.
+A polygon covers a pixel if it contains the pixel center. On dates when a
+geometry covers no pixels, its values are null (empty cells in CSV). This
+keeps `feature_index` aligned with the input, even for empty geometries and
+geometries outside the raster.
+
 ### Generic processes on a vector data cube
 
 These processes work on the dimensions of a vector data cube other than

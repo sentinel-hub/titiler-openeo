@@ -206,6 +206,74 @@ class TestAggregateSpatialCube:
         )
         assert one_band.dims == ("geometry", "t", "bands")
 
+    @pytest.mark.parametrize(
+        "geometry",
+        [
+            {"type": "Point", "coordinates": [9, 9]},
+            {
+                "type": "Polygon",
+                "coordinates": [[[0, 0], [0.2, 0], [0.2, 0.2], [0, 0.2], [0, 0]]],
+            },
+            {"type": "Polygon", "coordinates": []},
+            None,
+        ],
+        ids=["outside", "no-center", "empty", "null"],
+    )
+    def test_uncovered_geometry_keeps_its_index(self, geometry):
+        """A missing result must not shift the next feature in JSON or CSV."""
+        features = [
+            {"type": "Feature", "geometry": geometry, "properties": {"id": 7}},
+            {"type": "Feature", "geometry": SQUARE, "properties": {"id": 9}},
+        ]
+        cube = aggregate_spatial(
+            data=_stack(1.0, 2.0),
+            geometries={"type": "FeatureCollection", "features": features},
+            reducer=_mean,
+        )
+        assert cube.geometries == [geometry, SQUARE]
+        assert cube.properties == [{"id": 7}, {"id": 9}]
+        for fmt in ("JSON", "GeoJSON"):
+            result = json.loads(encode(cube, fmt).data)["features"]
+            assert result[0]["properties"]["values"] == {
+                D1.isoformat(): None,
+                D2.isoformat(): None,
+            }
+            assert result[1]["properties"]["values"] == {
+                D1.isoformat(): 1.0,
+                D2.isoformat(): 2.0,
+            }
+        assert encode(cube, "CSV").data.decode().splitlines() == [
+            "date,feature_index,value",
+            f"{D1.isoformat()},0,",
+            f"{D2.isoformat()},0,",
+            f"{D1.isoformat()},1,1.0",
+            f"{D2.isoformat()},1,2.0",
+        ]
+
+    def test_uncovered_geometry_keeps_bands_and_stats(self):
+        """Even without a reducer result, all band and statistic labels remain."""
+        img = ImageData(
+            np.ma.ones((2, 4, 4)),
+            band_descriptions=["B04", "B08"],
+            crs=CRS.from_epsg(4326),
+            bounds=(0, 0, 4, 4),
+        )
+        cube = aggregate_spatial(
+            data=RasterStack.from_images({D1: img}),
+            geometries=VectorCube(
+                geometries=[{"type": "Point", "coordinates": [9, 9]}]
+            ),
+            reducer=lambda **kwargs: pytest.fail("No pixels to reduce"),
+            target_dimension="stats",
+        )
+        assert cube.labels == {
+            "t": [D1],
+            "bands": ["B04", "B08"],
+            "stats": ["value", "total_count", "valid_count"],
+        }
+        assert cube.values.shape == (1, 1, 2, 3)
+        assert cube.values.mask.all()
+
     def test_integer_result_stays_integer_in_json(self):
         """Each result keeps its type: a count is written as 4, not 4.0."""
         cube = aggregate_spatial(
