@@ -1,7 +1,7 @@
 {
     "id": "tile_assignment",
     "summary": "Tile Assignment Process",
-    "description": "Manages tile assignments for users in an XYZ grid",
+    "description": "Manages tile assignments for users in an XYZ grid. Only runs in the tiles of an XYZ service, for an authenticated user.",
     "categories": [
         "cubes",
         "tiles"
@@ -55,17 +55,21 @@
         },
         {
             "name": "service_id",
-            "description": "Identifier for the service",
+            "description": "Ignored. Assignments always belong to the XYZ service whose tile is being rendered.",
             "schema": {
                 "type": "string"
-            }
+            },
+            "optional": true,
+            "deprecated": true
         },
         {
             "name": "user_id",
-            "description": "Identifier for the user",
+            "description": "Ignored. Assignments always belong to the authenticated user of the request.",
             "schema": {
                 "type": "string"
-            }
+            },
+            "optional": true,
+            "deprecated": true
         }
     ],
     "returns": {

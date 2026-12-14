@@ -1,7 +1,7 @@
 {
     "id": "tiles_summary",
     "summary": "Get Summary of Tiles",
-    "description": "Returns a comprehensive summary of all tiles in an XYZ grid, including their assignment status and metadata",
+    "description": "Returns a comprehensive summary of all tiles in an XYZ grid, including their assignment status and metadata. Only runs in the tiles of an XYZ service, for an authenticated user.",
     "categories": [
         "cubes",
         "tiles"
@@ -16,10 +16,12 @@
         },
         {
             "name": "service_id",
-            "description": "Identifier for the service",
+            "description": "Ignored. The summary is always of the XYZ service whose tile is being rendered.",
             "schema": {
                 "type": "string"
-            }
+            },
+            "optional": true,
+            "deprecated": true
         }
     ],
     "returns": {

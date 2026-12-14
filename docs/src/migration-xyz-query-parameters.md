@@ -39,7 +39,7 @@ Declare the parameter in the `parameters` of the process of the service, and add
 
 ### How to Find the Affected Services
 
-Look for the services whose process graph contains a `from_parameter` name that is neither in `parameters` nor one of the names that the server sets for a tile: `bounding_box`, `target_crs`, `tile_x`, `tile_y`, `tile_z`, `spatial_extent_*`, `_openeo_user`, and `_openeo_tile_store` when a tile store is configured. A `from_parameter` inside a callback (for example `x` or `data` in `reduce_dimension`) refers to the callback and needs no declaration.
+Look for the services whose process graph contains a `from_parameter` name that is neither in `parameters` nor one of the names that the server sets for a tile: `bounding_box`, `target_crs`, `tile_x`, `tile_y`, `tile_z`, `spatial_extent_*`, `_openeo_user`, `_openeo_service_id`, and `_openeo_tile_store` when a tile store is configured. A `from_parameter` inside a callback (for example `x` or `data` in `reduce_dimension`) refers to the callback and needs no declaration.
 
 ## Other Breaking Changes
 
