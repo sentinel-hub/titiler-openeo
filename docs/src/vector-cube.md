@@ -87,13 +87,16 @@ These processes work on the dimensions of a vector data cube other than
 | `apply` | The process is called once, with all the values. |
 | `filter_temporal`, `filter_labels`, `filter_bands` | No match gives a dimension without labels (openEO specification). `filter_bands` on a cube without bands gives `DimensionMissing`. |
 | `rename_labels` | Any dimension except `geometry`. |
+| `dimension_labels` | The labels of `geometry` are the geometries (GeoJSON). Temporal labels are RFC 3339 strings. |
+| `drop_dimension` | Only a dimension with one label, else `DimensionLabelCountMismatch`. The `geometry` dimension cannot be dropped. |
+| `rename_dimension` | Any dimension except `geometry`. Later processes find the dimension by its new name. |
+| `add_dimension` | A new last dimension with one label. A temporal label must be a date. |
 | `filter_bbox` | Keeps the geometries that are fully within the bounding box. |
 | `merge_cubes` | Two vector data cubes: equal geometries (OGC equality) are joined, the others are appended. A cube with fewer dimensions is repeated along the others. Overlapping cells need `overlap_resolver`. A vector and a raster data cube cannot be merged. Needs the `vector` extra. |
 | `save_result` | See the formats below. |
 
-`add_dimension`, `drop_dimension`, `dimension_labels`, `rename_dimension`,
-`apply_dimension`, `aggregate_temporal` and `aggregate_temporal_period` do not
-support vector data cubes yet (`FeatureUnsupported`, HTTP 501).
+`apply_dimension`, `aggregate_temporal` and `aggregate_temporal_period` do
+not support vector data cubes yet (`FeatureUnsupported`, HTTP 501).
 
 A raster-only process (for example `ndvi` or `resample_spatial`) gives a clear
 error for a vector data cube, with a hint to use `vector_to_raster`.

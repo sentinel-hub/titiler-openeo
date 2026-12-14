@@ -637,10 +637,12 @@ def test_add_dimension():
     with pytest.raises(DimensionExists):
         add_dimension(data=multiband, name="spectral", label="red", type="bands")
 
-    # type="temporal" / "other" still adds a new temporal entry
-    result3 = add_dimension(
-        data=cube, name="temporal", label="2021-06", type="temporal"
-    )
+    # The cube has a temporal dimension already (ADR 0016 §2.5)
+    with pytest.raises(DimensionExists):
+        add_dimension(data=cube, name="temporal", label="2021-06", type="temporal")
+
+    # type="other" still adds a new temporal entry (ADR 0016 §5)
+    result3 = add_dimension(data=cube, name="other", label="a", type="other")
     assert len(result3) == 2  # Original + new entry
 
     # Multi-timestamp cube: band label applied to EVERY image in the stack
@@ -659,8 +661,8 @@ def test_add_dimension():
     for img in result4.values():
         assert img.band_descriptions == ["ndvi"]
 
-    # Cannot add spatial dimension
-    with pytest.raises(ValueError, match="Cannot add spatial dimensions"):
+    # The cube has an `x` dimension already
+    with pytest.raises(DimensionExists):
         add_dimension(data=result, name="x", label="1", type="spatial")
 
 

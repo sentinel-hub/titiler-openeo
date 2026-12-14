@@ -231,19 +231,45 @@ fragile. xarray was rejected in ADR 0014.
 
 ### 2.5 The dimension processes
 
-On top of §2.2, for raster and vector cubes:
+On top of §2.2, for raster and vector cubes (`dimension_processes.py`):
 
-- `dimension_labels(data, dimension)`: the labels, in the form of §2.3.
+- `dimension_labels(data, dimension)`: the labels, in the form of §2.3. The
+  labels of `x` and `y` are the pixel centers (`y` from north to south). The
+  labels of `geometry` are the geometries (GeoJSON).
 - `drop_dimension(data, name)`: only a dimension with one label, else
-  `DimensionLabelCountMismatch`. On a raster cube, dropping `t` or `bands`
-  sets the flag of §2.2; the slice keeps its one band axis.
+  `DimensionLabelCountMismatch`. On a raster cube, dropping `t` gives a cube
+  without a temporal dimension (§2.3), and dropping `bands` removes the bands
+  name; the slice keeps its one band axis. `x`, `y` and `geometry` give
+  `FeatureUnsupported`.
 - `rename_dimension(data, source, target)`: `DimensionNotAvailable`,
   `DimensionExists`. On a raster cube it changes the mapping of §2.2. The
   encoders and the spatial processes use the names `x`, `y` and `geometry`,
   so a rename of these gives `FeatureUnsupported` for now (§6, decision 4).
-- `add_dimension` uses the model (today: a band label written into each
-  slice, or a metadata entry).
+  The type aliases (`t`, `time`, `spectral`…) still find a renamed dimension.
+- `add_dimension(data, name, label, type)`:
+  - `bands` on a raster cube: the cube gets a bands dimension with the one
+    band `label`. This check comes before the name check, so a cube with one
+    band (for example after `ndvi`) can name its band before `merge_cubes`.
+    A cube with more bands gives `DimensionExists`.
+  - `temporal` on a raster cube: only on a cube without a temporal dimension.
+    A cube with `t` gives `DimensionExists` (same name or alias) or
+    `FeatureUnsupported` (another name).
+  - `spatial` on a raster cube: `FeatureUnsupported`.
+  - `other` on a raster cube: unchanged (an extra slice with the label in its
+    metadata, §5).
+  - On a vector cube: a new last dimension with one label.
 - `array_labels(data)` and `array_find_label(data, label)` (§2.4).
+
+**How a raster cube keeps the names.** The names of the temporal and the
+bands dimension, and the absence of a bands dimension, are in
+`RasterStack._dimension_names` (`set_dimension_names`, `copy_dimension_names`).
+Most processes build a new stack from slices. So that they keep the names,
+the `@process` decorator copies them from the input `data` to the result,
+when the result is a new `RasterStack` without names
+(`core._carry_dimension_names`). A process that changes the dimensions sets
+the names itself. `reduce_dimension(bands)` removes the bands dimension when
+the reducer gives one value per pixel; `add_dimension(bands)` adds it again
+(the NDVI pattern).
 
 The specifications of these processes are copied from openeo-processes
 2.0.0-rc.2. The names leave `core.VECTOR_CUBE_NOT_YET_SUPPORTED`.
@@ -288,6 +314,11 @@ The other raster encoders (PNG, JPEG) have no place for them.
   - `reduce_dimension`, `apply_dimension`, `filter_labels` and
     `rename_labels` on `x` or `y` give `FeatureUnsupported`. Before, they
     gave `DimensionNotAvailable`, but the cube has these dimensions.
+  - `add_dimension(type="temporal")` on a cube with `t` gives
+    `DimensionExists`. Before, it added an extra slice. `add_dimension` of
+    type `spatial` gives `FeatureUnsupported`.
+  - After `reduce_dimension(bands)`, the cube has no bands dimension
+    (`dimension_labels(bands)` gives `DimensionNotAvailable`).
 - The tests of #436, #438, #458 and #459 must still pass.
 - `RasterStack` keeps its dict storage and its lazy slices. The refactor
   does not change how data is read or streamed.

@@ -14,10 +14,11 @@ from ...errors import DimensionNotAvailable  # noqa: F401 (imported from here)
 from ...errors import DimensionMissing, OpenEOException
 from .data_model import ImageData, RasterStack
 from .dimensions import (
-    BANDS_DIMENSION,
+    BANDS_TYPE,
     TEMPORAL_DIMENSION,
+    TEMPORAL_TYPE,
+    label_dimension_type,
     require_temporal_dimension,
-    resolve_label_dimension,
 )
 from .geometry_grid import (
     as_vector_cube,
@@ -97,11 +98,13 @@ def filter_temporal(
             "The temporal extent must not have both boundaries set to null."
         )
 
-    require_temporal_dimension(dimension)
+    require_temporal_dimension(dimension, data)
 
     if isinstance(data, VectorCube):
         name = vector_dimension(
-            data, dimension or TEMPORAL_DIMENSION, "filter_temporal"
+            data,
+            dimension or data.dimension_of_type(TEMPORAL_TYPE) or TEMPORAL_DIMENSION,
+            "filter_temporal",
         )
         (start, end) = _parse_intervals([pair])[0]
         return select_labels(
@@ -195,13 +198,14 @@ def filter_bands(
     if not bands:
         raise BandFilterParameterMissing()
     if isinstance(data, VectorCube):
-        if BANDS_DIMENSION not in data.dims:
+        bands_name = data.dimension_of_type(BANDS_TYPE)
+        if bands_name is None:
             # openEO: `DimensionMissing` for a cube without a bands dimension.
             raise DimensionMissing(
                 f"A band dimension is missing: the vector data cube has the "
                 f"dimensions {list(data.dims)}."
             )
-        name = BANDS_DIMENSION
+        name = bands_name
         current = [str(label) for label in data.labels[name]]
     elif not data:
         return data
@@ -396,9 +400,7 @@ def _filter_vector_labels(
     not an error (as `filter_temporal` and `filter_bbox` on a vector cube).
     """
     name = vector_dimension(data, dimension, "filter_labels")
-    labels = data.labels[name]
-    if name == TEMPORAL_DIMENSION:
-        labels = [callback_label(label) for label in labels]
+    labels = [callback_label(label) for label in data.labels[name]]
     keep = _label_condition(condition, labels, context)
     return select_labels(data, name, [i for i, ok in enumerate(keep) if ok])
 
@@ -431,20 +433,20 @@ def filter_labels(
     """
     if isinstance(data, VectorCube):
         return _filter_vector_labels(data, condition, dimension, context)
-    dim = resolve_label_dimension(data, dimension, "filter_labels")
+    dim = label_dimension_type(data, dimension, "filter_labels")
     if not data:
         return data
 
     keys = list(data.keys())
     # Only a band filter needs the band names (they can realize a slice).
-    band_names = [] if dim == TEMPORAL_DIMENSION else _cube_band_names(data)
+    band_names = [] if dim == TEMPORAL_TYPE else _cube_band_names(data)
     labels: List[Any] = (
-        [callback_label(k) for k in keys] if dim == TEMPORAL_DIMENSION else band_names
+        [callback_label(k) for k in keys] if dim == TEMPORAL_TYPE else band_names
     )
 
     keep = _label_condition(condition, labels, context)
 
-    if dim == TEMPORAL_DIMENSION:
+    if dim == TEMPORAL_TYPE:
         selected = [k for k, ok in zip(keys, keep) if ok]
         if not selected:
             raise OpenEOException(

@@ -56,11 +56,7 @@ from ...errors import DimensionNotAvailable  # noqa: F401 (imported from here)
 from ...errors import GeometriesOverlap, ProcessParameterInvalid
 from .callbacks import recompute_each_call
 from .data_model import ImageData, RasterStack
-from .dimensions import (
-    TEMPORAL_DIMENSION,
-    placeholder_band_names,
-    resolve_label_dimension,
-)
+from .dimensions import TEMPORAL_TYPE, label_dimension_type, placeholder_band_names
 from .geometry_grid import (
     AREA_TYPES,
     as_vector_cube,
@@ -203,10 +199,10 @@ def apply_dimension(
     positional_parameters = {"data": 0}
     named_parameters = {"context": context}
 
-    name = resolve_label_dimension(data, dimension, "apply_dimension")
+    kind = label_dimension_type(data, dimension, "apply_dimension")
 
     # Handle temporal dimension
-    if name == TEMPORAL_DIMENSION:
+    if kind == TEMPORAL_TYPE:
         # With one date, there is nothing to apply along.
         if len(data) <= 1:
             return data

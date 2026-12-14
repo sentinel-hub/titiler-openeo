@@ -27,7 +27,7 @@ __all__ = [
     "canonical_dimension",
     "parse_temporal_label",
     "resolve_dimension",
-    "resolve_label_dimension",
+    "label_dimension_type",
     "to_naive_utc",
     "is_bands_dimension",
     "is_temporal_dimension",
@@ -72,14 +72,25 @@ def canonical_dimension(name: str) -> Optional[str]:
     return None
 
 
-def require_temporal_dimension(name: Optional[str]) -> None:
+def require_temporal_dimension(name: Optional[str], cube: Any = None) -> None:
     """Check that `name` is None or names the temporal dimension.
+
+    Args:
+        name: The dimension name that the process graph gives.
+        cube: The data cube, to find a renamed temporal dimension. Without a
+            cube, only `t` and its aliases are accepted.
 
     Raises:
         DimensionNotAvailable: If `name` names another dimension.
 
     """
-    if name is not None and not is_temporal_dimension(name):
+    if name is None:
+        return
+    if cube is not None and hasattr(cube, "dimension_names"):
+        if cube.dimension_type(resolve_dimension(cube, name)) != TEMPORAL_TYPE:
+            raise DimensionNotAvailable(name)
+        return
+    if not is_temporal_dimension(name):
         raise DimensionNotAvailable(name)
 
 
@@ -131,11 +142,15 @@ def resolve_dimension(cube: Cube, name: str) -> str:
     raise DimensionNotAvailable(name)
 
 
-def resolve_label_dimension(cube: Cube, name: str, process: str) -> str:
-    """Return the name of a dimension that a raster process works on by label.
+def label_dimension_type(cube: Cube, name: str, process: str) -> str:
+    """Return the type of a dimension that a raster process works on by label.
 
     The processes that work along the labels of a raster cube (reduce,
-    apply, filter and rename labels) support `t` and `bands`.
+    apply, filter and rename labels) support the temporal and the bands
+    dimension, whatever their names.
+
+    Returns:
+        `temporal` or `bands`.
 
     Raises:
         DimensionNotAvailable: If the cube has no such dimension.
@@ -143,12 +158,13 @@ def resolve_label_dimension(cube: Cube, name: str, process: str) -> str:
 
     """
     resolved = resolve_dimension(cube, name)
-    if cube.dimension_type(resolved) == SPATIAL_TYPE:
+    kind = cube.dimension_type(resolved)
+    if kind == SPATIAL_TYPE:
         raise FeatureUnsupported(
             f"{process} on the spatial dimension '{resolved}' of a raster data "
             "cube is not supported."
         )
-    return resolved
+    return kind
 
 
 def to_naive_utc(value: datetime) -> datetime:

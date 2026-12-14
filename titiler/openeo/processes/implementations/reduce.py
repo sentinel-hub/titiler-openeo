@@ -54,10 +54,11 @@ from ...errors import DimensionNotAvailable  # noqa: F401 (imported from here)
 from .callbacks import call_reducer, recompute_each_call
 from .data_model import ImageRef, RasterStack, _normalize_to_naive_utc
 from .dimensions import (
-    TEMPORAL_DIMENSION,
+    BANDS_TYPE,
+    TEMPORAL_TYPE,
+    label_dimension_type,
     placeholder_band_names,
     require_temporal_dimension,
-    resolve_label_dimension,
 )
 from .labels import callback_label_list
 from .vector_generic import reduce_vector
@@ -599,7 +600,12 @@ def _reduce_spectral_dimension_stack(
             },
         )
 
-    return RasterStack.from_images(result)
+    stack = RasterStack.from_images(result)
+    if spectral_dimension_eliminated:
+        # The bands dimension is gone (ADR 0016 §2.5): `add_dimension` can add
+        # a new one, and a process on `bands` gives DimensionNotAvailable.
+        stack.copy_dimension_names(data).set_dimension_names(**{BANDS_TYPE: None})
+    return stack
 
 
 class DistinctDimensionLabelsRequired(Exception):
@@ -927,7 +933,7 @@ def aggregate_temporal(
     if not normalized_intervals:
         raise ValueError("At least one temporal interval must be provided")
 
-    require_temporal_dimension(dimension)
+    require_temporal_dimension(dimension, data)
 
     parsed_intervals = _parse_intervals(normalized_intervals)
     output_keys = _resolve_output_keys(labels, parsed_intervals)
@@ -1110,7 +1116,7 @@ def aggregate_temporal_period(
     """
     if not data:
         raise ValueError("Expected a non-empty data cube")
-    require_temporal_dimension(dimension)
+    require_temporal_dimension(dimension, data)
 
     # The dimension is checked above; the cube has a single temporal dimension.
     intervals = _period_intervals(data.timestamps(), period)
@@ -1149,8 +1155,7 @@ def reduce_dimension(
         return reduce_vector(data, dimension, reducer, context, named_parameters)
 
     # A cube without a temporal dimension has no `t` to reduce (ADR 0016 §3).
-    name = resolve_label_dimension(data, dimension, "reduce_dimension")
-    if name == TEMPORAL_DIMENSION:
+    if label_dimension_type(data, dimension, "reduce_dimension") == TEMPORAL_TYPE:
         return _reduce_temporal_dimension(data, reducer, context, named_parameters)
 
     # The bands: one stack reduction for both single and multi-image cases

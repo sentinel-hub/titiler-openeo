@@ -345,6 +345,14 @@ class RasterStack(Dict[datetime, ImageData]):
     # slice. See titiler.openeo.results_cache.
     _single_consumer: bool = False
 
+    # The names of the temporal and the bands dimension, by type; a bands name
+    # of None: the cube has no bands dimension (ADR 0016 §2.5). None: the
+    # defaults `t` and `bands`. Many processes make a new stack from the
+    # images of the old one, so the `@process` decorator copies this state
+    # from the input cube `data` to the result, unless the process set it
+    # (`core._carry_dimension_names`).
+    _dimension_names: Optional[Dict[str, Optional[str]]] = None
+
     def __init__(
         self,
         tasks: TaskType,
@@ -427,6 +435,41 @@ class RasterStack(Dict[datetime, ImageData]):
         """List of band names."""
         return self._band_names
 
+    def _names(self) -> Dict[str, Optional[str]]:
+        """Return the names of the temporal and bands dimensions, by type."""
+        names: Dict[str, Optional[str]] = {
+            TEMPORAL_TYPE: TEMPORAL_DIMENSION,
+            BANDS_TYPE: BANDS_DIMENSION,
+        }
+        names.update(self._dimension_names or {})
+        return names
+
+    def set_dimension_names(self, **names: Optional[str]) -> "RasterStack":
+        """Set the name of the `temporal` or `bands` dimension (by type).
+
+        A `bands` name of None removes the bands dimension: the slices keep
+        their one band axis. Returns the stack itself.
+        """
+        current = self._names()
+        for kind, name in names.items():
+            if kind not in current:
+                raise ValueError(f"Unknown dimension type '{kind}'")
+            if name is None and kind != BANDS_TYPE:
+                raise ValueError("Only the bands dimension can be removed by name")
+            current[kind] = name
+        self._dimension_names = current
+        return self
+
+    def copy_dimension_names(self, other: "RasterStack") -> "RasterStack":
+        """Set the dimension names of `other` on this stack. Returns the stack."""
+        self._dimension_names = dict(other._names())
+        return self
+
+    @property
+    def has_bands_dimension(self) -> bool:
+        """Return False if the bands dimension was removed (ADR 0016 §2.5)."""
+        return self._names()[BANDS_TYPE] is not None
+
     @property
     def has_temporal_dimension(self) -> bool:
         """Return False for a cube without a temporal dimension (ADR 0016 §2.3).
@@ -438,9 +481,14 @@ class RasterStack(Dict[datetime, ImageData]):
 
     def dimension_names(self) -> Tuple[str, ...]:
         """Return the names of the dimensions (ADR 0016 §2.2)."""
-        if self.has_temporal_dimension:
-            return (X_DIMENSION, Y_DIMENSION, TEMPORAL_DIMENSION, BANDS_DIMENSION)
-        return (X_DIMENSION, Y_DIMENSION, BANDS_DIMENSION)
+        names = self._names()
+        result: Tuple[str, ...] = (X_DIMENSION, Y_DIMENSION)
+        temporal, bands = names[TEMPORAL_TYPE], names[BANDS_TYPE]
+        if self.has_temporal_dimension and temporal is not None:
+            result += (temporal,)
+        if bands is not None:
+            result += (bands,)
+        return result
 
     def dimension_type(self, name: str) -> str:
         """Return the type of a dimension of the cube.
@@ -448,31 +496,28 @@ class RasterStack(Dict[datetime, ImageData]):
         Raises:
             DimensionNotAvailable: If the cube has no such dimension.
         """
-        types = {
-            X_DIMENSION: SPATIAL_TYPE,
-            Y_DIMENSION: SPATIAL_TYPE,
-            TEMPORAL_DIMENSION: TEMPORAL_TYPE,
-            BANDS_DIMENSION: BANDS_TYPE,
-        }
         if name not in self.dimension_names():
             raise DimensionNotAvailable(name)
-        return types[name]
+        if name in (X_DIMENSION, Y_DIMENSION):
+            return SPATIAL_TYPE
+        names = self._names()
+        return TEMPORAL_TYPE if name == names[TEMPORAL_TYPE] else BANDS_TYPE
 
     def dimension_labels(self, name: str) -> List[Any]:
         """Return the labels of a dimension, in the order of the cube.
 
         - `x`, `y`: the coordinates of the pixel centers, in the cube CRS
           (`y` from north to south). No pixel is read.
-        - `t`: naive UTC datetimes (the keys).
-        - `bands`: the band names, or `b1`, `b2`... for bands without a name.
+        - temporal (`t`): naive UTC datetimes (the keys).
+        - bands: the band names, or `b1`, `b2`... for bands without a name.
 
         Raises:
             DimensionNotAvailable: If the cube has no such dimension.
         """
-        self.dimension_type(name)  # checks the name
-        if name == TEMPORAL_DIMENSION:
+        kind = self.dimension_type(name)
+        if kind == TEMPORAL_TYPE:
             return list(self._keys)
-        if name == BANDS_DIMENSION:
+        if kind == BANDS_TYPE:
             return self._band_labels()
         if self._bounds is None or not self._width or not self._height:
             return []
@@ -908,6 +953,7 @@ class RasterStack(Dict[datetime, ImageData]):
             dst_crs=self._dst_crs,
             band_names=self._band_names,
         )
+        instance._dimension_names = self._dimension_names
 
         # Carry over any already-computed data so we don't recompute it and
         # so that stacks built via `from_images` (whose tasks are no-ops)
@@ -1038,7 +1084,9 @@ class RasterStack(Dict[datetime, ImageData]):
             "band_names": self._band_names,
         }
         kwargs.update(overrides)
-        return RasterStack(tasks=new_tasks, **kwargs)
+        stack = RasterStack(tasks=new_tasks, **kwargs)
+        stack._dimension_names = self._dimension_names
+        return stack
 
     def map_images(
         self, func: Callable[[ImageData], ImageData], **overrides: Any

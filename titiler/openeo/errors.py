@@ -584,3 +584,27 @@ class ArrayNotLabeled(OpenEOException):
             code="ArrayNotLabeled",
             status_code=status.HTTP_400_BAD_REQUEST,
         )
+
+
+class DimensionExists(OpenEOException):
+    """A dimension with the name already exists."""
+
+    def __init__(self, message: str) -> None:
+        """Initialize error with the message."""
+        super().__init__(
+            message=message,
+            code="DimensionExists",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+
+
+class DimensionLabelCountMismatch(OpenEOException):
+    """`drop_dimension` on a dimension with more than one label."""
+
+    def __init__(self, message: str) -> None:
+        """Initialize error with the message."""
+        super().__init__(
+            message=message,
+            code="DimensionLabelCountMismatch",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
