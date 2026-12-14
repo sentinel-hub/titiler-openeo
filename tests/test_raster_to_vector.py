@@ -19,7 +19,6 @@ from titiler.openeo.processes.implementations import vector
 from titiler.openeo.processes.implementations.core import process
 from titiler.openeo.processes.implementations.data_model import RasterStack
 from titiler.openeo.processes.implementations.formats import encode
-from titiler.openeo.processes.implementations.reduce import REDUCED_TEMPORAL_SENTINEL
 from titiler.openeo.processes.implementations.spatial import aggregate_spatial
 from titiler.openeo.processes.implementations.vector import (
     _zone_edges,
@@ -118,10 +117,8 @@ def test_each_date_has_its_polygons_and_t():
 
 
 def test_reduced_time_dimension_has_no_t():
-    """After reduce_dimension over t, the sentinel date is not a real date."""
-    cube = raster_to_vector(
-        RasterStack.from_images({REDUCED_TEMPORAL_SENTINEL: _img(ZONES)})
-    )
+    """A cube without a temporal dimension gives no date property."""
+    cube = raster_to_vector(RasterStack.without_temporal_dimension(_img(ZONES)))
     assert cube.properties == [{}, {}]
 
 

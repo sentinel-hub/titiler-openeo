@@ -17,7 +17,6 @@ import numpy
 from rasterio.crs import CRS
 
 from ...errors import (
-    DimensionNotAvailable,
     FeatureUnsupported,
     IncompatibleGeometryTypes,
     OverlapResolverMissing,
@@ -26,7 +25,7 @@ from ...errors import (
 )
 from ...settings import ProcessingSettings
 from .callbacks import call_overlap_resolver, call_reducer
-from .dimensions import canonical_dimension
+from .dimensions import resolve_dimension
 from .labels import callback_label_list
 from .vector_model import (
     GEOMETRY_DIMENSION,
@@ -55,11 +54,7 @@ def vector_dimension(
             accept it.
 
     """
-    name = dimension
-    if name not in cube.dims:
-        name = canonical_dimension(dimension) or dimension
-        if name not in cube.dims:
-            raise DimensionNotAvailable(dimension)
+    name = resolve_dimension(cube, dimension)
     if name == GEOMETRY_DIMENSION and not geometry:
         raise ProcessParameterInvalid(
             f"{process} does not work on the '{GEOMETRY_DIMENSION}' dimension of "

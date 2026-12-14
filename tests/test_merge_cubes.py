@@ -575,20 +575,14 @@ class TestMergeCubesTemporalBroadcast:
 
     @staticmethod
     def _static(bands=1, fill=100.0, band_names=None, height=10, width=10):
-        from titiler.openeo.processes.implementations.reduce import (
-            REDUCED_TEMPORAL_SENTINEL,
-        )
-
-        return RasterStack.from_images(
-            {
-                REDUCED_TEMPORAL_SENTINEL: _make_image(
-                    bands=bands,
-                    fill=fill,
-                    band_names=band_names,
-                    height=height,
-                    width=width,
-                )
-            }
+        return RasterStack.without_temporal_dimension(
+            _make_image(
+                bands=bands,
+                fill=fill,
+                band_names=band_names,
+                height=height,
+                width=width,
+            )
         )
 
     def test_static_bands_added_to_each_time_step(self):

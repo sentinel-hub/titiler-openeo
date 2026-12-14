@@ -614,18 +614,14 @@ class TestReduceDimensionIntegration:
             np.testing.assert_array_almost_equal(reduced_img.array.data, expected_value)
 
     def test_reduce_single_item_temporal(self):
-        """Single-item temporal stack must still get the sentinel key.
+        """A single-item temporal stack loses its temporal dimension.
 
         A STAC query that returns exactly one acquisition produces a 1-item
-        RasterStack.  reduce_dimension("t") must still normalise the key to
-        REDUCED_TEMPORAL_SENTINEL so that the result can be merged with another
-        temporally-reduced cube (which also has the sentinel key).  Returning
-        the original key would cause merge_cubes to treat the two cubes as
-        having different timestamps and keep them as separate temporal slices.
+        RasterStack. reduce_dimension("t") must still remove the temporal
+        dimension, so that the result merges with another temporally-reduced
+        cube at the band level. Keeping the date would make merge_cubes keep
+        two separate temporal slices.
         """
-        from titiler.openeo.processes.implementations.reduce import (
-            REDUCED_TEMPORAL_SENTINEL,
-        )
 
         data = RasterStack.from_images(
             {
@@ -640,7 +636,7 @@ class TestReduceDimensionIntegration:
 
         result = reduce_dimension(data, mock_temporal_reducer, "temporal")
 
-        assert list(result.keys()) == [REDUCED_TEMPORAL_SENTINEL]
+        assert not result.has_temporal_dimension
 
     def test_unsupported_dimension(self):
         """Test error for unsupported dimension."""

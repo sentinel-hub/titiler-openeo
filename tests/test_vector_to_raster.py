@@ -7,13 +7,14 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from openeo_pg_parser_networkx.graph import OpenEOProcessGraph
 from rasterio.crs import CRS
 from rio_tiler.models import ImageData
 
 from titiler.openeo.errors import OutputLimitExceeded, ProcessParameterInvalid
+from titiler.openeo.processes import process_registry
 from titiler.openeo.processes.implementations.core import process
 from titiler.openeo.processes.implementations.data_model import RasterStack
-from titiler.openeo.processes.implementations.reduce import REDUCED_TEMPORAL_SENTINEL
 from titiler.openeo.processes.implementations.vector import (
     load_geojson,
     raster_to_vector,
@@ -59,8 +60,8 @@ def test_last_geometry_wins_and_uncovered_pixels_are_masked():
     """Overlap: the last geometry. No geometry: no data. Grid of the target."""
     result = vector_to_raster(_cube([1, 2]), _target(count=3))
 
-    assert list(result.keys()) == [REDUCED_TEMPORAL_SENTINEL]
-    image = result[REDUCED_TEMPORAL_SENTINEL]
+    assert not result.has_temporal_dimension
+    image = result.first
     assert image.crs == UTM
     assert tuple(image.bounds) == BOUNDS
     assert (image.width, image.height, image.count) == (4, 4, 1)
@@ -77,7 +78,7 @@ def test_last_geometry_wins_and_uncovered_pixels_are_masked():
 
 def test_masked_value_gives_no_data():
     """A pixel of a geometry whose value is no-data has no data."""
-    image = vector_to_raster(_cube([1, np.nan]), _target())[REDUCED_TEMPORAL_SENTINEL]
+    image = vector_to_raster(_cube([1, np.nan]), _target()).first
     assert image.array.mask[0].tolist() == [
         [False, False, False, True],
         [False, True, True, True],
@@ -89,7 +90,7 @@ def test_masked_value_gives_no_data():
 def test_geometries_are_reprojected_to_the_target_crs():
     """A cube in EPSG:4326 is rasterized on the UTM grid of the target."""
     cube = vector_reproject(_cube([7, 7], geometries=[_box(0, 0, 2, 2)] * 2), 4326)
-    image = vector_to_raster(cube, _target())[REDUCED_TEMPORAL_SENTINEL]
+    image = vector_to_raster(cube, _target()).first
     assert image.crs == UTM
     assert image.array[0].filled(0).tolist() == [
         [7, 7, 0, 0],
@@ -127,12 +128,44 @@ def test_dates_and_bands(dims):
     assert second.array.mask[1, 1, 1]
 
 
-def test_aggregate_spatial_result_keeps_the_reduced_date():
-    """A `t` label from a reduced cube stays the reduced-time key."""
-    cube = _cube(
-        [[1], [2]], dims=("geometry", "t"), labels={"t": [REDUCED_TEMPORAL_SENTINEL]}
+def test_cube_without_t_stays_without_t():
+    """No temporal dimension in, none out (ADR 0016 §2.3), through a graph."""
+    stack = RasterStack.without_temporal_dimension(
+        ImageData(np.ma.ones((1, 4, 4)), crs=UTM, bounds=BOUNDS)
     )
-    assert list(vector_to_raster(cube, _target()).keys()) == [REDUCED_TEMPORAL_SENTINEL]
+    mean = {
+        "process_graph": {
+            "m": {
+                "process_id": "mean",
+                "arguments": {"data": {"from_parameter": "data"}},
+                "result": True,
+            }
+        }
+    }
+    pg = {
+        "process_graph": {
+            "agg": {
+                "process_id": "aggregate_spatial",
+                "arguments": {
+                    "data": {"from_parameter": "cube"},
+                    "geometries": {"from_parameter": "zones"},
+                    "reducer": mean,
+                },
+            },
+            "r": {
+                "process_id": "vector_to_raster",
+                "arguments": {
+                    "data": {"from_node": "agg"},
+                    "target": {"from_parameter": "cube"},
+                },
+                "result": True,
+            },
+        }
+    }
+    fn = OpenEOProcessGraph(pg_data=pg).to_callable(process_registry=process_registry)
+    result = fn(named_parameters={"cube": stack, "zones": _cube([1, 2])})
+    assert not result.has_temporal_dimension
+    assert result.first.array[0, 0, 0] == 1
 
 
 def test_text_date_labels():
@@ -163,7 +196,7 @@ def test_load_geojson_properties_become_bands():
     cube = load_geojson(features, properties=["class", "height"])
     cube.crs = UTM  # The test coordinates are UTM metres.
 
-    image = vector_to_raster(cube, _target())[REDUCED_TEMPORAL_SENTINEL]
+    image = vector_to_raster(cube, _target()).first
     assert image.band_descriptions == ["class", "height"]
     assert image.array[:, 0, 0].tolist() == [1.0, 2.5]
     assert image.array[:, 3, 3].tolist() == [2.0, 5.0]
@@ -185,7 +218,7 @@ def test_object_values_get_a_numeric_dtype(cells, dtype):
     cube = VectorCube(
         geometries=[_box(0, 0, 1, 1), _box(1, 0, 2, 1)], crs=UTM, values=values
     )
-    image = vector_to_raster(cube, _target())[REDUCED_TEMPORAL_SENTINEL]
+    image = vector_to_raster(cube, _target()).first
     assert image.array.dtype == dtype
     assert image.array[0, 0, :2].tolist() == [dtype(c) for c in cells]
 
@@ -199,7 +232,7 @@ def test_raster_to_vector_round_trip():
     stack = RasterStack.from_images(
         {D1: ImageData(classes[np.newaxis], crs=UTM, bounds=BOUNDS)}
     )
-    image = vector_to_raster(raster_to_vector(stack), stack)[REDUCED_TEMPORAL_SENTINEL]
+    image = vector_to_raster(raster_to_vector(stack), stack).first
     assert image.array.dtype == np.uint8
     assert image.array[0].tolist() == classes.tolist()
 
@@ -221,7 +254,7 @@ def test_points_lines_null_and_empty_geometries():
     )
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        image = vector_to_raster(cube, _target())[REDUCED_TEMPORAL_SENTINEL]
+        image = vector_to_raster(cube, _target()).first
     assert image.array[0].filled(0).tolist() == [
         [0, 0, 0, 5],
         [6, 6, 6, 6],
@@ -235,7 +268,7 @@ def test_cube_without_geometries():
     cube = VectorCube(
         geometries=[], crs=UTM, values=np.ma.masked_array(np.zeros(0, "float32"))
     )
-    image = vector_to_raster(cube, _target())[REDUCED_TEMPORAL_SENTINEL]
+    image = vector_to_raster(cube, _target()).first
     assert image.array.mask.all()
     assert image.array.dtype == np.float32
 
@@ -254,7 +287,7 @@ def test_target_pixels_are_not_read():
         bounds=BOUNDS,
         dst_crs=UTM,
     )
-    image = vector_to_raster(_cube([1, 2]), target)[REDUCED_TEMPORAL_SENTINEL]
+    image = vector_to_raster(_cube([1, 2]), target).first
     assert image.array[0, 3, 3] == 2
 
 
@@ -371,7 +404,7 @@ def test_target_without_grid_metadata_reads_the_first_image():
         timestamp_fn=lambda asset: asset["datetime"],
     )
     assert target.width is None
-    result = vector_to_raster(_cube([1, 2]), target)[REDUCED_TEMPORAL_SENTINEL]
+    result = vector_to_raster(_cube([1, 2]), target).first
     assert (result.width, result.height) == (4, 4)
     assert tuple(result.bounds) == BOUNDS
 
@@ -390,7 +423,7 @@ def test_boolean_values_become_uint8():
         crs=UTM,
         values=np.ma.masked_array(np.array([True, False])),
     )
-    image = vector_to_raster(cube, _target())[REDUCED_TEMPORAL_SENTINEL]
+    image = vector_to_raster(cube, _target()).first
     assert image.array.dtype == np.uint8
     assert image.array[0, 0, :2].tolist() == [1, 0]
 

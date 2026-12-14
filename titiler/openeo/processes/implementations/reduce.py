@@ -50,14 +50,14 @@ from rio_tiler.mosaic.methods import PixelSelectionMethod
 from rio_tiler.types import BBox
 from rio_tiler.utils import resize_array
 
-from ...errors import DimensionNotAvailable
+from ...errors import DimensionNotAvailable  # noqa: F401 (imported from here)
 from .callbacks import call_reducer, recompute_each_call
 from .data_model import ImageRef, RasterStack, _normalize_to_naive_utc
 from .dimensions import (
-    is_bands_dimension,
-    is_temporal_dimension,
+    TEMPORAL_DIMENSION,
     placeholder_band_names,
     require_temporal_dimension,
+    resolve_label_dimension,
 )
 from .labels import callback_label_list
 from .vector_generic import reduce_vector
@@ -83,16 +83,6 @@ __all__ = [
 # Use 'firstpixel' reducer for pixel-wise first valid value behavior.
 # Note: rio_tiler doesn't have a 'last' PixelSelectionMethod, so 'lastpixel'
 # uses a fallback array-based implementation (not in this mapping).
-# Canonical key used as the RasterStack key for temporally-reduced cubes.
-# After reduce_dimension("t") the temporal dimension no longer exists per the
-# openEO spec. In our RasterStack model we still need *some* key, but it must
-# be the SAME for every reduced cube so that merge_cubes treats two reduced
-# cubes as having the same (single) temporal label and merges them at the band
-# level rather than keeping them as separate temporal slices.
-# A date from 1900 is safely before any real satellite acquisition and trivially
-# distinct from any user-supplied aggregate_temporal label.
-REDUCED_TEMPORAL_SENTINEL = datetime(1900, 1, 1)
-
 PIXEL_SELECTION_REDUCERS = {
     "firstpixel": "first",  # first available pixel (fills masked values)
     "mean": "mean",
@@ -161,7 +151,7 @@ def _create_pixel_selection_result(
         band_descriptions=band_names if band_names is not None else [],
         metadata={"pixel_selection_method": pixel_selection},
     )
-    return RasterStack.from_images({REDUCED_TEMPORAL_SENTINEL: result_img})
+    return RasterStack.without_temporal_dimension(result_img)
 
 
 def _collect_images_from_data(
@@ -375,7 +365,7 @@ def _reduce_temporal_dimension(
             "reduction_method": getattr(reducer, "__name__", "custom_reducer"),
         },
     )
-    return RasterStack.from_images({REDUCED_TEMPORAL_SENTINEL: reduced_img})
+    return RasterStack.without_temporal_dimension(reduced_img)
 
 
 def _reshape_reduced_spectral_data(
@@ -1158,17 +1148,10 @@ def reduce_dimension(
     if isinstance(data, VectorCube):
         return reduce_vector(data, dimension, reducer, context, named_parameters)
 
-    # Handle temporal dimension
-    if is_temporal_dimension(dimension):
+    # A cube without a temporal dimension has no `t` to reduce (ADR 0016 §3).
+    name = resolve_label_dimension(data, dimension, "reduce_dimension")
+    if name == TEMPORAL_DIMENSION:
         return _reduce_temporal_dimension(data, reducer, context, named_parameters)
 
-    # Handle spectral dimension
-    elif is_bands_dimension(dimension):
-        # Use unified stack reduction for both single and multi-image cases
-        return _reduce_spectral_dimension_stack(
-            data, reducer, context, named_parameters
-        )
-
-    # Unsupported dimension
-    else:
-        raise DimensionNotAvailable(dimension)
+    # The bands: one stack reduction for both single and multi-image cases
+    return _reduce_spectral_dimension_stack(data, reducer, context, named_parameters)

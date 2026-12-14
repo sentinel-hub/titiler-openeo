@@ -348,8 +348,9 @@ def aggregate_spatial(
         context: Additional data to be passed to the reducer.
 
     Returns:
-        A vector data cube with the dimensions `geometry` and `t`, then
-        `bands` for more than one band, then `target_dimension` if it is set.
+        A vector data cube with the dimensions `geometry` and `t` (if the
+        raster cube has a temporal dimension), then `bands` for more than one
+        band, then `target_dimension` if it is set.
         Each geometry keeps its properties. A geometry that covers no pixel on
         any date is left out.
 
@@ -384,7 +385,33 @@ def aggregate_spatial(
         if values:
             kept.append((geom, feature_properties, values))
 
-    return _vector_cube_from_results(kept, list(dates), target_dimension)
+    cube = _vector_cube_from_results(kept, list(dates), target_dimension)
+    # A plain dict of dated images (as in some callers) has dates.
+    if getattr(data, "has_temporal_dimension", True):
+        return cube
+    # A raster cube without a temporal dimension gives a vector cube without
+    # one (ADR 0016 §2.3): its one slice has no date.
+    return _without_temporal_dimension(cube)
+
+
+def _without_temporal_dimension(cube: VectorCube) -> VectorCube:
+    """Return the cube without its `t` axis, which has one label or none."""
+    labels = {dim: values for dim, values in cube.labels.items() if dim != "t"}
+    dims = tuple(dim for dim in cube.dims if dim != "t")
+    assert cube.values is not None
+    if cube.values.shape[1] == 0:
+        values = numpy.ma.masked_all(
+            (cube.values.shape[0],) + cube.values.shape[2:], dtype=object
+        )
+    else:
+        values = cube.values[:, 0]
+    return VectorCube(
+        geometries=cube.geometries,
+        properties=cube.properties,
+        values=values,
+        dims=dims,
+        labels=labels,
+    )
 
 
 def resample_spatial(

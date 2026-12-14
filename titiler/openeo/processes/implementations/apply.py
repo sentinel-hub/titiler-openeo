@@ -52,13 +52,14 @@ from rasterio.enums import MergeAlg
 from rasterio.features import bounds as geometry_bounds
 from rasterio.features import rasterize
 
-from ...errors import DimensionNotAvailable, GeometriesOverlap, ProcessParameterInvalid
+from ...errors import DimensionNotAvailable  # noqa: F401 (imported from here)
+from ...errors import GeometriesOverlap, ProcessParameterInvalid
 from .callbacks import recompute_each_call
 from .data_model import ImageData, RasterStack
 from .dimensions import (
-    is_bands_dimension,
-    is_temporal_dimension,
+    TEMPORAL_DIMENSION,
     placeholder_band_names,
+    resolve_label_dimension,
 )
 from .geometry_grid import (
     AREA_TYPES,
@@ -202,9 +203,11 @@ def apply_dimension(
     positional_parameters = {"data": 0}
     named_parameters = {"context": context}
 
+    name = resolve_label_dimension(data, dimension, "apply_dimension")
+
     # Handle temporal dimension
-    if is_temporal_dimension(dimension):
-        # If there's only one item in the stack, there's no temporal dimension to apply on
+    if name == TEMPORAL_DIMENSION:
+        # With one date, there is nothing to apply along.
         if len(data) <= 1:
             return data
 
@@ -213,7 +216,7 @@ def apply_dimension(
         )
 
     # Handle spectral dimension
-    elif is_bands_dimension(dimension):
+    else:
         # Check if we have a single-image stack
         if len(data) == 1:
             # Get the single image and apply on its spectral dimension
@@ -230,10 +233,6 @@ def apply_dimension(
             return _apply_spectral_dimension_stack(
                 data, process, positional_parameters, named_parameters
             )
-
-    # Unsupported dimension
-    else:
-        raise DimensionNotAvailable(dimension)
 
 
 def _apply_temporal_dimension(
