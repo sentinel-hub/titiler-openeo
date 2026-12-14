@@ -206,6 +206,164 @@ class TestAggregateSpatialCube:
         )
         assert one_band.dims == ("geometry", "t", "bands")
 
+    @pytest.mark.parametrize(
+        "geometry",
+        [
+            {"type": "Point", "coordinates": [9, 9]},
+            {
+                "type": "Polygon",
+                "coordinates": [[[0, 0], [0.2, 0], [0.2, 0.2], [0, 0.2], [0, 0]]],
+            },
+            {"type": "Polygon", "coordinates": []},
+            {
+                "type": "GeometryCollection",
+                "geometries": [
+                    {
+                        "type": "Polygon",
+                        "coordinates": [
+                            [[0, 0], [0.2, 0], [0.2, 0.2], [0, 0.2], [0, 0]]
+                        ],
+                    }
+                ],
+            },
+            None,
+        ],
+        ids=["outside", "no-center", "empty", "collection-no-center", "null"],
+    )
+    def test_uncovered_geometry_keeps_its_index(self, geometry):
+        """A missing result must not shift the next feature in JSON or CSV."""
+        features = [
+            {"type": "Feature", "geometry": geometry, "properties": {"id": 7}},
+            {"type": "Feature", "geometry": SQUARE, "properties": {"id": 9}},
+        ]
+        cube = aggregate_spatial(
+            data=_stack(1.0, 2.0),
+            geometries={"type": "FeatureCollection", "features": features},
+            reducer=_mean,
+        )
+        assert cube.geometries == [geometry, SQUARE]
+        assert cube.properties == [{"id": 7}, {"id": 9}]
+        for fmt in ("JSON", "GeoJSON"):
+            result = json.loads(encode(cube, fmt).data)["features"]
+            assert result[0]["properties"]["values"] == {
+                D1.isoformat(): None,
+                D2.isoformat(): None,
+            }
+            assert result[1]["properties"]["values"] == {
+                D1.isoformat(): 1.0,
+                D2.isoformat(): 2.0,
+            }
+        assert encode(cube, "CSV").data.decode().splitlines() == [
+            "date,feature_index,value",
+            f"{D1.isoformat()},0,",
+            f"{D2.isoformat()},0,",
+            f"{D1.isoformat()},1,1.0",
+            f"{D2.isoformat()},1,2.0",
+        ]
+
+    def test_uncovered_geometry_keeps_bands_and_stats(self):
+        """Even without a reducer result, all band and statistic labels remain."""
+        img = ImageData(
+            np.ma.ones((2, 4, 4)),
+            band_descriptions=["B04", "B08"],
+            crs=CRS.from_epsg(4326),
+            bounds=(0, 0, 4, 4),
+        )
+        cube = aggregate_spatial(
+            data=RasterStack.from_images({D1: img}),
+            geometries=VectorCube(
+                geometries=[{"type": "Point", "coordinates": [9, 9]}]
+            ),
+            reducer=lambda **kwargs: pytest.fail("No pixels to reduce"),
+            target_dimension="stats",
+        )
+        assert cube.labels == {
+            "t": [D1],
+            "bands": ["B04", "B08"],
+            "stats": ["value", "total_count", "valid_count"],
+        }
+        assert cube.values.shape == (1, 1, 2, 3)
+        assert cube.values.mask.all()
+
+    @pytest.mark.parametrize(
+        "geometry",
+        [
+            {
+                "type": "Polygon",
+                "coordinates": [[[0.5, 0], [0.8, 0], [0.8, 1], [0.5, 1], [0.5, 0]]],
+            },
+            {
+                "type": "Polygon",
+                "coordinates": [[[0.2, 0], [0.5, 0], [0.5, 1], [0.2, 1], [0.2, 0]]],
+            },
+            {
+                "type": "Polygon",
+                "coordinates": [[[0, 0.5], [1, 0.5], [1, 0.8], [0, 0.8], [0, 0.5]]],
+            },
+            {
+                "type": "Polygon",
+                "coordinates": [[[0, 0.2], [1, 0.2], [1, 0.5], [0, 0.5], [0, 0.2]]],
+            },
+            {
+                "type": "GeometryCollection",
+                "geometries": [
+                    {
+                        "type": "Polygon",
+                        "coordinates": [
+                            [[0.5, 0], [0.8, 0], [0.8, 1], [0.5, 1], [0.5, 0]]
+                        ],
+                    }
+                ],
+            },
+        ],
+        ids=["left-edge", "right-edge", "bottom-edge", "top-edge", "collection-edge"],
+    )
+    def test_polygon_boundary_pixel_center_is_included(self, geometry):
+        """A polygon whose boundary intersects a pixel center covers that pixel."""
+        cube = aggregate_spatial(
+            data=_stack(1.0, 2.0),
+            geometries=geometry,
+            reducer=_mean,
+        )
+        assert cube.values.tolist() == [[1.0, 2.0]]
+
+    def test_geometry_collection_mixed_polygon_and_point(self):
+        """A GeometryCollection applies polygon and point rules to each member."""
+        tiny = {
+            "type": "Polygon",
+            "coordinates": [[[0, 0], [0.2, 0], [0.2, 0.2], [0, 0.2], [0, 0]]],
+        }
+        point = {"type": "Point", "coordinates": [0.9, 0.9]}
+        collection = {"type": "GeometryCollection", "geometries": [tiny, point]}
+        cube = aggregate_spatial(
+            data=_stack(1.0, 2.0),
+            geometries=collection,
+            reducer=_mean,
+        )
+        assert cube.values.tolist() == [[1.0, 2.0]]
+
+    def test_points_on_polygon_boundary_fallback(self):
+        """Pure-NumPy boundary fallback matches pixel centers on polygon edges."""
+        from titiler.openeo.processes.implementations.geometry_grid import (
+            _points_on_polygon_boundary,
+        )
+
+        left_edge = {
+            "type": "Polygon",
+            "coordinates": [[[0.5, 0], [0.8, 0], [0.8, 1], [0.5, 1], [0.5, 0]]],
+        }
+        tiny = {
+            "type": "Polygon",
+            "coordinates": [[[0, 0], [0.2, 0], [0.2, 0.2], [0, 0.2], [0, 0]]],
+        }
+        xs = np.array([0.5, 1.5])
+        ys = np.array([0.5, 0.5])
+        assert _points_on_polygon_boundary(xs, ys, [left_edge]).tolist() == [
+            True,
+            False,
+        ]
+        assert _points_on_polygon_boundary(xs, ys, [tiny]).tolist() == [False, False]
+
     def test_integer_result_stays_integer_in_json(self):
         """Each result keeps its type: a count is written as 4, not 4.0."""
         cube = aggregate_spatial(

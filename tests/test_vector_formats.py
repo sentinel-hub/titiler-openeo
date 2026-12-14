@@ -181,6 +181,29 @@ def test_ogr_dates_and_nulls(fmt, stats_cube, tmp_path):
         assert fields["t"][0] == np.datetime64("2023-01-05T00:00:00")
 
 
+@pytest.mark.parametrize("fmt", ["GeoParquet", *OGR_FORMATS])
+def test_uncovered_geometry_in_gis_formats(fmt, tmp_path):
+    """The empty polygon keeps its row and has a null value."""
+    cube = aggregate_spatial(
+        data=RasterStack.from_images({D1: _img(ZONES)}),
+        geometries=VectorCube(
+            geometries=[{"type": "Polygon", "coordinates": []}, SQUARE],
+            properties=[{"id": 7}, {"id": 9}],
+        ),
+        reducer=lambda data, **kwargs: np.ma.mean(data),
+    )
+    data = encode(cube, fmt).data
+    if fmt == "GeoParquet":
+        columns, _ = _read_parquet(data)
+        assert columns["id"] == [7, 9]
+        assert columns["value"] == [None, 1.0]
+    else:
+        _, _, fields = _read_ogr(data, fmt, tmp_path)
+        assert fields["id"].tolist() == [7, 9]
+        assert np.isnan(fields["value"][0])
+        assert fields["value"][1] == 1.0
+
+
 def test_shapefile_zip_content(zones_cube):
     """The zip has the Shapefile parts, with the encoding in the .cpg file."""
     result = encode(zones_cube, "shp", {"encoding": "ISO-8859-1"})
@@ -217,6 +240,14 @@ def test_geoparquet(stats_cube):
     assert columns["B04"] == [None, 4.0]
     assert columns["name"] == ["field", "field"]
     assert all(isinstance(g, bytes) for g in columns["geometry"])
+
+
+def test_geoparquet_without_extent():
+    """A layer of empty polygons has no bounding box, even with rows."""
+    cube = VectorCube(geometries=[{"type": "Polygon", "coordinates": []}])
+    columns, geo = _read_parquet(encode(cube, "GeoParquet").data)
+    assert len(columns["geometry"]) == 1
+    assert "bbox" not in geo["columns"]["geometry"]
 
 
 def test_geoparquet_projected_crs(zones_cube):

@@ -15,6 +15,7 @@ from rio_tiler.utils import resize_array
 from ...errors import OpenEOException
 from .callbacks import call_reducer, recompute_each_call
 from .data_model import ImageData, RasterStack, compute_cutline_mask
+from .geometry_grid import geometry_pixels
 from .vector_model import VectorCube
 
 __all__ = [
@@ -184,7 +185,7 @@ def _process_geometries(geometries: Union[Dict, Any]) -> Tuple[List[Any], List[D
 
 def _apply_reducer_to_image(
     img: ImageData,
-    geom_obj: Any,
+    geometry: VectorCube,
     reducer: Callable,
     target_dimension: Optional[str] = None,
     context: Optional[Any] = None,
@@ -193,7 +194,7 @@ def _apply_reducer_to_image(
 
     Args:
         img: An ImageData object.
-        geom_obj: A GeoJSON geometry dict or object with __geo_interface__ property.
+        geometry: A vector cube with one geometry.
         reducer: A reducer function.
         target_dimension: Optional dimension name to store additional information.
         context: Additional data to be passed to the reducer.
@@ -201,12 +202,19 @@ def _apply_reducer_to_image(
     Returns:
         The result of the reducer for a single-band image. For a multi-band
         image, a dict that maps each band name to the result of its band, in
-        band order. None if the geometry covers no pixel.
+        band order. A geometry that covers no pixel has masked results.
     """
-    geom_dict = geom_obj if isinstance(geom_obj, dict) else geom_obj.__geo_interface__
-    mask = img.get_coverage_array(geom_dict) > 0
+    grid = (img.width, img.height, tuple(img.bounds), img.crs)
+    mask = geometry_pixels(geometry, grid)
     if not numpy.any(mask):
-        return None
+        # The cube derives its labels from the results, even when all
+        # geometries miss the grid. Keep every band and statistic masked.
+        missing: Any = numpy.ma.masked
+        if target_dimension is not None:
+            missing = dict.fromkeys(("value", "total_count", "valid_count"), missing)
+        if img.count > 1:
+            return dict.fromkeys(img.band_descriptions, missing)
+        return missing
 
     band_results = []
     for band_data in img.array:
@@ -285,8 +293,8 @@ def _vector_cube_from_results(
     """Build the vector cube of `aggregate_spatial` from the reducer results.
 
     Args:
-        kept: For each geometry that covers pixels: its GeoJSON geometry, its
-            properties and its results by date.
+        kept: The GeoJSON geometry, properties and results by date for each
+            input feature, in input order.
         dates: The labels of the temporal dimension, in stack order.
         target_dimension: The `target_dimension` argument.
 
@@ -350,8 +358,8 @@ def aggregate_spatial(
     Returns:
         A vector data cube with the dimensions `geometry` and `t`, then
         `bands` for more than one band, then `target_dimension` if it is set.
-        Each geometry keeps its properties. A geometry that covers no pixel on
-        any date is left out.
+        Geometries keep their input order and properties. Dates on which a
+        geometry covers no pixel have masked values for that geometry.
 
     """
     # Checked before the computation; `bands` is checked when the dimensions
@@ -373,16 +381,17 @@ def aggregate_spatial(
             if isinstance(feature, Dict) and "geometry" in feature
             else feature
         )
+        geom = getattr(geom, "__geo_interface__", geom)
+        geometry = VectorCube(geometries=[geom])
         values = {}
         for key, img in data.items():
             dates[key] = None
             result = _apply_reducer_to_image(
-                img, geom, reducer, target_dimension, context
+                img, geometry, reducer, target_dimension, context
             )
             if result is not None:
                 values[key] = result
-        if values:
-            kept.append((geom, feature_properties, values))
+        kept.append((geom, feature_properties or {}, values))
 
     return _vector_cube_from_results(kept, list(dates), target_dimension)
 
