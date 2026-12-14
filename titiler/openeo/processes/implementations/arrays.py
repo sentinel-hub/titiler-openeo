@@ -9,6 +9,7 @@ from numpy.typing import ArrayLike
 from rio_tiler.models import ImageData
 
 from ...errors import (  # noqa: F401 (OverlapResolverMissing: imported from here)
+    DimensionNotAvailable,
     OpenEOException,
     OverlapResolverMissing,
     ProcessParameterInvalid,
@@ -20,6 +21,11 @@ from .callbacks import (
 )
 from .core import process
 from .data_model import RasterStack
+from .dimensions import (
+    is_bands_dimension,
+    is_temporal_dimension,
+    placeholder_band_names,
+)
 from .reduce import REDUCED_TEMPORAL_SENTINEL, _normalize_to_naive_utc
 from .vector_generic import merge_vector_cubes, vector_dimension, with_labels
 from .vector_model import TEMPORAL_DIMENSION, VectorCube
@@ -433,7 +439,7 @@ def _rename_band_labels(
         current = list(img.band_descriptions or [])
         if not current:
             # Bands are not named yet; positional placeholders of the right length.
-            current = [f"band{i + 1}" for i in range(img.count)]
+            current = placeholder_band_names(img.count)
         renamed = _compute_renamed_labels(current, source, target)
         result[key] = ImageData(
             img.array,
@@ -518,18 +524,12 @@ def rename_labels(
     if not data:
         raise ValueError("Expected a non-empty data cube")
 
-    dim = dimension.lower()
-
-    if dim in ("bands", "spectral"):
+    if is_bands_dimension(dimension):
         return _rename_band_labels(data, source, target)
-    if dim in ("t", "temporal", "time"):
+    if is_temporal_dimension(dimension):
         return _rename_temporal_labels(data, source, target)
 
-    raise OpenEOException(
-        message=f"A dimension with the name '{dimension}' does not exist.",
-        code="DimensionNotAvailable",
-        status_code=400,
-    )
+    raise DimensionNotAvailable(dimension)
 
 
 def _merge_images_bands(

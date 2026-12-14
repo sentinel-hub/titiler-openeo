@@ -8,6 +8,7 @@ import pyproj
 from rasterio import windows
 
 from .data_model import ImageData, RasterStack
+from .dimensions import placeholder_band_names
 
 logger = logging.getLogger(__name__)
 
@@ -87,7 +88,7 @@ def _gradients(img: ImageData) -> Tuple[numpy.ndarray, numpy.ndarray, numpy.ndar
 
 def _band_names(img: ImageData, suffix: str) -> List[str]:
     """Return the input band names with a suffix."""
-    names = img.band_descriptions or [f"b{i + 1}" for i in range(img.count)]
+    names = img.band_descriptions or placeholder_band_names(img.count)
     return [f"{name}_{suffix}" for name in names]
 
 

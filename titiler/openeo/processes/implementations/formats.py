@@ -28,6 +28,7 @@ from rio_tiler.models import ImageData
 from ...errors import FormatUnsuitable, ProcessParameterInvalid
 from . import vector_io
 from .data_model import RasterStack
+from .dimensions import placeholder_band_names
 from .vector_model import VectorCube, VectorRecords
 
 DataKind = Literal["raster", "vector", "other"]
@@ -173,7 +174,7 @@ def _handle_raster_geotiff(data: Dict[datetime, ImageData]) -> ImageData:
         else:
             names = img.band_descriptions
             if len(names) != arr.shape[0]:
-                names = [f"b{idx + 1}" for idx in range(arr.shape[0])]
+                names = placeholder_band_names(arr.shape[0])
             band_names_list.extend(f"{key}_{name}" for name in names)
 
     # Stack along band dimension

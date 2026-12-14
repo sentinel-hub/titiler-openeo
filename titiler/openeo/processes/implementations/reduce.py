@@ -50,8 +50,14 @@ from rio_tiler.mosaic.methods import PixelSelectionMethod
 from rio_tiler.types import BBox
 from rio_tiler.utils import resize_array
 
+from ...errors import DimensionNotAvailable
 from .callbacks import call_reducer, recompute_each_call
 from .data_model import ImageRef, RasterStack, _normalize_to_naive_utc
+from .dimensions import (
+    is_bands_dimension,
+    is_temporal_dimension,
+    require_temporal_dimension,
+)
 from .vector_generic import reduce_vector
 from .vector_model import VectorCube
 
@@ -97,16 +103,6 @@ PIXEL_SELECTION_REDUCERS = {
     "lastbandlow": "lastbandlow",
     "lastbandhight": "lastbandhight",
 }
-
-
-class DimensionNotAvailable(Exception):
-    """Exception raised when a dimension is not available."""
-
-    def __init__(self, dimension: str):
-        self.dimension = dimension
-        super().__init__(
-            f"A dimension with the specified name '{dimension}' does not exist."
-        )
 
 
 def _compute_aggregated_cutline_mask(
@@ -929,9 +925,7 @@ def aggregate_temporal(
     if not normalized_intervals:
         raise ValueError("At least one temporal interval must be provided")
 
-    if dimension is not None:
-        if dimension.lower() not in ["t", "temporal", "time"]:
-            raise DimensionNotAvailable(dimension)
+    require_temporal_dimension(dimension)
 
     parsed_intervals = _parse_intervals(normalized_intervals)
     output_keys = _resolve_output_keys(labels, parsed_intervals)
@@ -1114,8 +1108,7 @@ def aggregate_temporal_period(
     """
     if not data:
         raise ValueError("Expected a non-empty data cube")
-    if dimension is not None and dimension.lower() not in ["t", "temporal", "time"]:
-        raise DimensionNotAvailable(dimension)
+    require_temporal_dimension(dimension)
 
     # The dimension is checked above; the cube has a single temporal dimension.
     intervals = _period_intervals(data.timestamps(), period)
@@ -1153,15 +1146,12 @@ def reduce_dimension(
     if isinstance(data, VectorCube):
         return reduce_vector(data, dimension, reducer, context, named_parameters)
 
-    # Normalize dimension name
-    dim_lower = dimension.lower()
-
     # Handle temporal dimension
-    if dim_lower in ["t", "temporal", "time"]:
+    if is_temporal_dimension(dimension):
         return _reduce_temporal_dimension(data, reducer, context, named_parameters)
 
     # Handle spectral dimension
-    elif dim_lower in ["bands", "spectral"]:
+    elif is_bands_dimension(dimension):
         # Use unified stack reduction for both single and multi-image cases
         return _reduce_spectral_dimension_stack(
             data, reducer, context, named_parameters

@@ -11,8 +11,14 @@ from rasterio.crs import CRS
 from rasterio.transform import from_bounds
 from rasterio.warp import transform_bounds
 
-from ...errors import DimensionMissing, OpenEOException
+from ...errors import DimensionMissing, DimensionNotAvailable, OpenEOException
 from .data_model import ImageData, RasterStack
+from .dimensions import (
+    BANDS_DIMENSION,
+    TEMPORAL_DIMENSION,
+    canonical_dimension,
+    require_temporal_dimension,
+)
 from .geometry_grid import (
     as_vector_cube,
     geometry_pixels,
@@ -20,19 +26,9 @@ from .geometry_grid import (
     stack_grid,
     window_bounds,
 )
-from .reduce import (
-    DimensionNotAvailable,
-    _interval_to_pair,
-    _parse_intervals,
-    _timestamp_in_interval,
-)
-from .vector_generic import (
-    BANDS_DIMENSION,
-    filter_vector_bbox,
-    select_labels,
-    vector_dimension,
-)
-from .vector_model import TEMPORAL_DIMENSION, VectorCube
+from .reduce import _interval_to_pair, _parse_intervals, _timestamp_in_interval
+from .vector_generic import filter_vector_bbox, select_labels, vector_dimension
+from .vector_model import VectorCube
 
 __all__ = [
     "filter_bands",
@@ -41,9 +37,6 @@ __all__ = [
     "filter_spatial",
     "filter_temporal",
 ]
-
-TEMPORAL_DIMENSIONS = ("t", "temporal", "time")
-SPECTRAL_DIMENSIONS = ("bands", "spectral")
 
 
 def _extent_to_pair(extent: Any) -> List[Optional[str]]:
@@ -103,8 +96,7 @@ def filter_temporal(
             "The temporal extent must not have both boundaries set to null."
         )
 
-    if dimension is not None and dimension.lower() not in ["t", "temporal", "time"]:
-        raise DimensionNotAvailable(dimension)
+    require_temporal_dimension(dimension)
 
     if isinstance(data, VectorCube):
         name = vector_dimension(
@@ -450,22 +442,22 @@ def filter_labels(
     """
     if isinstance(data, VectorCube):
         return _filter_vector_labels(data, condition, dimension, context)
-    dim = dimension.lower()
-    if dim not in TEMPORAL_DIMENSIONS + SPECTRAL_DIMENSIONS:
+    dim = canonical_dimension(dimension)
+    if dim is None:
         raise DimensionNotAvailable(dimension)
     if not data:
         return data
 
     keys = list(data.keys())
     # Only a band filter needs the band names (they can realize a slice).
-    band_names = [] if dim in TEMPORAL_DIMENSIONS else _cube_band_names(data)
+    band_names = [] if dim == TEMPORAL_DIMENSION else _cube_band_names(data)
     labels: List[Any] = (
-        [_temporal_label(k) for k in keys] if dim in TEMPORAL_DIMENSIONS else band_names
+        [_temporal_label(k) for k in keys] if dim == TEMPORAL_DIMENSION else band_names
     )
 
     keep = _label_condition(condition, labels, context)
 
-    if dim in TEMPORAL_DIMENSIONS:
+    if dim == TEMPORAL_DIMENSION:
         selected = [k for k, ok in zip(keys, keep) if ok]
         if not selected:
             raise OpenEOException(

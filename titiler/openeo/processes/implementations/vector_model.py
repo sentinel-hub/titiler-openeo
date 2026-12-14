@@ -30,8 +30,7 @@ from rasterio.crs import CRS
 from rasterio.warp import transform_geom
 from rio_tiler.constants import WGS84_CRS
 
-GEOMETRY_DIMENSION = "geometry"
-TEMPORAL_DIMENSION = "t"
+from .dimensions import GEOMETRY_DIMENSION, TEMPORAL_DIMENSION  # noqa: F401
 
 # Property values that the GIS formats store as they are. Others become JSON.
 _SCALARS = (str, int, float, bool, date)
