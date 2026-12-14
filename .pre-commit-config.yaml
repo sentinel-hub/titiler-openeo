@@ -26,6 +26,7 @@ repos:
         additional_dependencies:
         - pydantic~=2.0
         - types-cachetools
+        - types-requests
         - attrs
 
   - repo: https://github.com/igorshubovych/markdownlint-cli

@@ -13,6 +13,7 @@ from rasterio.io import MemoryFile
 from rasterio.transform import from_origin
 from rio_tiler.models import ImageData
 
+from titiler.openeo import urlguard
 from titiler.openeo.processes.implementations.data_model import RasterStack
 from titiler.openeo.processes.implementations.io import (
     SaveResultData,
@@ -20,6 +21,12 @@ from titiler.openeo.processes.implementations.io import (
     save_result,
 )
 from titiler.openeo.stacapi import LoadStac
+
+
+@pytest.fixture
+def allow_any_url(monkeypatch):
+    """Let these reads open local paths (the URL policy is tested elsewhere)."""
+    monkeypatch.setattr(urlguard, "_is_allowed", lambda url: True)
 
 
 @pytest.fixture
@@ -109,7 +116,7 @@ def test_load_url(cog_url):
     assert "data" in result
 
 
-def test_load_url_reads_data(local_cog):
+def test_load_url_reads_data(local_cog, allow_any_url):
     """Evaluating a load_url stack reads the COG on its native grid (issue #383)."""
     stack = load_url(local_cog)
 
@@ -121,7 +128,7 @@ def test_load_url_reads_data(local_cog):
     )
 
 
-def test_load_stac_single_item_reads_data(monkeypatch, local_cog):
+def test_load_stac_single_item_reads_data(monkeypatch, local_cog, allow_any_url):
     """Evaluating a load_stac stack built from a single Item URL works (issue #383)."""
     item = pystac.Item(
         id="tiny",

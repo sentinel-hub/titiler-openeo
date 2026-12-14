@@ -36,6 +36,7 @@ dependencies = [
     "starlette-cramjam>=0.4,<1.0",
     "openeo-pg-parser-networkx==2026.3.3",
     "pystac-client",
+    "requests",
     "pydantic-settings~=2.0",
     "jsonpath-ng~=1.7.0",
     "obstore>=0.11",

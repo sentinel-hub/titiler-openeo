@@ -124,9 +124,9 @@ has the name of a property gets a suffix, for example `value_1`. The
 |---|---|---|---|
 | GeoJSON | | no | Downloaded in full: `MAX_VECTOR_DOWNLOAD_BYTES`. |
 | GeoParquet | `parquet` | yes | Downloaded in full: `MAX_VECTOR_DOWNLOAD_BYTES`. |
-| GPKG | `geopackage` | yes | Read with HTTP range requests. Option `layer_name`. |
-| FlatGeobuf | `fgb` | yes | Read with HTTP range requests. |
-| ESRI Shapefile | `shapefile`, `shp` | yes | A `.zip` or a `.shp` URL. |
+| GPKG | `geopackage` | yes | Downloaded in full: `MAX_VECTOR_DOWNLOAD_BYTES`. Option `layer_name`. |
+| FlatGeobuf | `fgb` | yes | Downloaded in full: `MAX_VECTOR_DOWNLOAD_BYTES`. |
+| ESRI Shapefile | `shapefile`, `shp` | yes | A `.zip` or a `.shp` URL. Downloaded in full, with the files next to a `.shp`: `MAX_VECTOR_DOWNLOAD_BYTES`. |
 | GTiff | `COG`, `GeoTIFF` | no | Raster: the existing COG path. |
 
 `GET /file_formats` lists the formats that the deployment supports. Without
@@ -143,7 +143,7 @@ Copernicus Data Space Ecosystem vector assets.
 |---|---|---|
 | `TITILER_OPENEO_PROCESSING_MAX_VECTOR_FEATURES` | 100000 | The number of geometries in a vector data cube (`raster_to_vector`, `load_geojson`, `load_url`, `merge_cubes`). |
 | `TITILER_OPENEO_PROCESSING_MAX_VECTORIZE_EDGES` | 5000000 | The pixel edges between zones in `raster_to_vector`, checked before GDAL starts. |
-| `TITILER_OPENEO_PROCESSING_MAX_VECTOR_DOWNLOAD_BYTES` | 268435456 | The size of a GeoJSON or GeoParquet file that `load_url` downloads. |
+| `TITILER_OPENEO_PROCESSING_MAX_VECTOR_DOWNLOAD_BYTES` | 268435456 | The bytes of the vector files that one `load_url` downloads (with the files next to a `.shp`), and of the files it unzips from an archive. |
 | `TITILER_OPENEO_PROCESSING_MAX_PIXELS` | 100000000 | Also the result of `vector_to_raster` (width × height × dates × bands). |
 
 See the [admin guide](admin-guide.md) for the other settings.

@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 from rasterio.crs import CRS
 
+from titiler.openeo import urlguard
 from titiler.openeo.errors import (
     FormatUnsuitable,
     ProcessParameterInvalid,
@@ -63,7 +64,7 @@ def _utm_cube() -> VectorCube:
 
 
 @pytest.fixture(scope="module")
-def server(tmp_path_factory):
+def _server(tmp_path_factory):
     """Serve a folder over HTTP with range requests, in another process."""
     folder = tmp_path_factory.mktemp("http")
     proc = subprocess.Popen(
@@ -75,6 +76,20 @@ def server(tmp_path_factory):
     finally:
         proc.kill()
         proc.wait()
+
+
+@pytest.fixture
+def server(_server, monkeypatch):
+    """`_server`, whose loopback port counts as a public host for the URL check
+    (as `serve` in test_caller_url_reads.py)."""
+    port = int(_server[1].rsplit(":", 1)[1])
+    real = urlguard._addresses
+
+    def addresses(host, p):
+        return ["93.184.215.14"] if (host, p) == ("127.0.0.1", port) else real(host, p)
+
+    monkeypatch.setattr(urlguard, "_addresses", addresses)
+    return _server
 
 
 def _publish(server, name: str, data: bytes) -> str:

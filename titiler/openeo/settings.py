@@ -373,6 +373,18 @@ class PySTACSettings(BaseSettings):
     # A backoff factor to apply between attempts after the second try
     retry_factor: Annotated[float, Field(ge=0.0)] = 0.0
 
+    # Seconds to wait for a location a caller chose (`load_url`, `load_stac`)
+    # to accept a connection, and again for each read of its answer.
+    caller_timeout: Annotated[float, Field(gt=0.0)] = 30.0
+
+    # Seconds one request to such a location may take in all, redirects and
+    # the answer included.
+    caller_deadline: Annotated[float, Field(gt=0.0)] = 60.0
+
+    # Bytes of a document read from such a location (a STAC object or page, a
+    # metadata file), after decompression.
+    caller_max_bytes: Annotated[int, Field(gt=0)] = 50_000_000
+
     model_config = SettingsConfigDict(
         env_prefix="TITILER_OPENEO_PYSTAC_",
         env_file=".env",
@@ -431,9 +443,9 @@ class ProcessingSettings(BaseSettings):
     # edge (5 million: about 4 s and 600 MB).
     max_vectorize_edges: int = 5_000_000
 
-    # Maximum size in bytes of a vector file that load_url downloads in full
-    # (GeoJSON, GeoParquet). GPKG, FlatGeobuf and Shapefile are read with
-    # range requests and are limited by max_vector_features only.
+    # Maximum bytes of the vector files that one load_url downloads, in every
+    # vector format: the file and the files next to a `.shp` together, and
+    # the files unzipped from an archive.
     max_vector_download_bytes: int = 256 * 1024 * 1024
 
     # Free a process-graph node's intermediate data as soon as every consumer of

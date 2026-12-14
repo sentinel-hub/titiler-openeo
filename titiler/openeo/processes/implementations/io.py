@@ -10,15 +10,20 @@ from rio_tiler.constants import WGS84_CRS
 from rio_tiler.io import COGReader
 from rio_tiler.tasks import create_tasks
 
-from ...reader import _reader
+from ...reader import _check_pixel_limit, _reader
 from ...settings import SigningSettings
-from ...signing import get_signer, stamp_signer_key
+from ...signing import get_signer
+from ...urlguard import check_url, open_caller_raster, stamp_caller_supplied
 from .data_model import RasterStack
 from .formats import SaveResultData, encode, get_input_format
-from .vector_io import check_url
+from .vector_io import check_url as check_vector_url
 from .vector_model import VectorCube
 
 __all__ = ["save_result", "SaveResultData", "load_url"]
+
+
+def _unsigned(href: str) -> str:
+    return href
 
 
 def load_url(
@@ -38,6 +43,13 @@ def load_url(
         A raster data cube, or a vector data cube for a vector format.
 
     Raises:
+        ProcessParameterInvalid: If the URL is not an http(s) URL to a public
+            host (`urlguard.check_url`) or redirects to one that is not; for a
+            raster, if it is not a GeoTIFF (`urlguard.open_caller_raster`);
+            for a vector format, if the files are larger than
+            `max_vector_download_bytes` in all.
+        OutputLimitExceeded: If the COG's width times height is above the
+            pixel limit
         FormatUnsuitable: If the file can't be read in the vector format, or
             if the vector format is not installed.
     """
@@ -52,16 +64,24 @@ def load_url(
 
     fmt = get_input_format(format) if format else None
     if fmt is not None and fmt.reader is not None:
+        check_vector_url(url)  # The vector formats' message for another scheme.
         check_url(url)
+        # The reader signs each file it fetches: a `.shp` has files next to it.
         signer = get_signer(signer_key)
-        return fmt.reader(url, signer(url) if signer else url, dict(options or {}))
+        return fmt.reader(url, signer or _unsigned, dict(options or {}))
+
+    check_url(url)
 
     # Get metadata from COG to build the item and set dimensions and CRS. This
     # open is outside any reader, so it signs the href itself.
     signer = get_signer(signer_key)
-    with COGReader(signer(url) if signer else url) as cog:
+    href = signer(url) if signer else url
+    with open_caller_raster(href) as dataset, COGReader(href, dataset=dataset) as cog:
         cog_width = cog.dataset.width
         cog_height = cog.dataset.height
+        # Read whole, at its native size. Its bands count when it is read
+        # (`OpenEOReader`).
+        _check_pixel_limit(cog_width, cog_height, 1, 1)
         cog_crs = cog.dataset.crs
         cog_bounds = tuple(float(x) for x in cog.bounds)
         geographic_bounds = [float(x) for x in cog.get_geographic_bounds(WGS84_CRS)]
@@ -99,8 +119,9 @@ def load_url(
     else:
         proj.wkt2 = cog_crs.to_wkt()
 
-    # Stamped so the read path resolves the same credential as the open above.
-    item_dict = stamp_signer_key(item.to_dict(), signer_key)
+    # Stamped so the read path resolves the same credential as the open above,
+    # and checks the href again when it opens it.
+    item_dict = stamp_caller_supplied(item.to_dict(), signer_key)
 
     # Create the tasks, read on the native grid of the COG
     # threads=0: a lazy task, read when the stack is read (in the context of

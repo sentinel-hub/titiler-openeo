@@ -1010,7 +1010,7 @@ def encode_result(result: Any, raster_format: str = "GTiff") -> SaveResultData:
     return encode(result, "JSON")
 
 
-Reader = Callable[[str, str, Dict], VectorCube]
+Reader = Callable[[str, Callable[[str], str], Dict], VectorCube]
 
 
 @dataclass(frozen=True)
@@ -1021,8 +1021,8 @@ class InputFormat:
     title: str
     description: str
     gis_data_types: Tuple[DataKind, ...]
-    # Reads a vector file: (url, signed url, options) -> VectorCube. None for
-    # a raster format: `load_url` reads it with rio-tiler.
+    # Reads a vector file: (url, signer, options) -> VectorCube. None for a
+    # raster format: `load_url` reads it with rio-tiler.
     reader: Optional[Reader] = None
     aliases: Tuple[str, ...] = ()
     parameters: Mapping[str, Any] = field(default_factory=dict)
