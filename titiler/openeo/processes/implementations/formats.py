@@ -25,7 +25,7 @@ from typing import Any, Callable, Dict, List, Literal, Mapping, Optional, Tuple
 import numpy
 from rio_tiler.models import ImageData
 
-from ...errors import FormatUnsuitable, ProcessParameterInvalid
+from ...errors import DataCubeEmpty, FormatUnsuitable, ProcessParameterInvalid
 from . import vector_io
 from .data_model import RasterStack
 from .dimensions import placeholder_band_names
@@ -205,15 +205,24 @@ def _as_image(data: Any, fmt: OutputFormat, multi_slice: bool = False) -> ImageD
 
     A RasterStack with one slice gives that slice. With more slices, the slices
     become the bands of one image if `multi_slice` is set, and an error if not.
+
+    Raises:
+        DataCubeEmpty: For a cube with no slice or with zero bands, for
+            example after a filter with no match (ADR 0016 §2.6).
     """
     if isinstance(data, ImageData):
-        return data
+        return _require_bands(data)
     if isinstance(data, numpy.ndarray):
-        return ImageData(data)
+        return _require_bands(ImageData(data))
+    if len(data) == 0:
+        raise DataCubeEmpty(
+            "The data cube is empty: no label of the temporal dimension is "
+            "left (for example after a filter with no match)."
+        )
     if len(data) == 1:
-        return data.first
+        return _require_bands(data.first)
     if multi_slice:
-        return _handle_raster_geotiff(data)
+        return _require_bands(_handle_raster_geotiff(data))
 
     # A multi-slice RasterStack cannot be written to a single-frame format
     # (PNG/JPEG and friends). This usually means an upstream operation kept a
@@ -228,6 +237,16 @@ def _as_image(data: Any, fmt: OutputFormat, multi_slice: bool = False) -> ImageD
         "(e.g. reduce_dimension over 't', or align the time labels so "
         "merge_cubes can apply the overlap_resolver)."
     )
+
+
+def _require_bands(image: ImageData) -> ImageData:
+    """Return the image, or DataCubeEmpty if it has zero bands."""
+    if image.count == 0:
+        raise DataCubeEmpty(
+            "The data cube has no bands: no label of the bands dimension is "
+            "left (for example after a filter with no match)."
+        )
+    return image
 
 
 def _encode_geotiff(data: Any, fmt: OutputFormat, options: Dict) -> bytes:

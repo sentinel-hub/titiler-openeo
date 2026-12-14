@@ -160,15 +160,18 @@ See the [admin guide](admin-guide.md) for the other settings.
 | `IncompatibleGeometryTypes` | 400 | `merge_cubes` of points with polygons (or lines). A type merges with its multi type. |
 | `OverlapResolverMissing` | 400 | `merge_cubes` with overlapping cells and no `overlap_resolver`. |
 | `GeometriesOverlap` | 400 | `apply_polygon` with a pixel in two polygons. |
-| `DimensionMissing` | 400 | `filter_bands` on a vector data cube without a `bands` dimension. |
+| `DimensionMissing` | 400 | `filter_bands` on a data cube without a `bands` dimension. |
+| `DataCubeEmpty` | 400 | `save_result` of a raster data cube without data, for example after a filter with no match. |
 | `DimensionNotAvailable` | 400 | A dimension name that the cube does not have. |
 | `ProcessParameterInvalid` | 400 | For example a vector data cube in a raster-only process. |
 | `FeatureUnsupported` | 501 | A process that openEO allows on vector data cubes, but that this back-end does not support yet. |
 
 ## Known limits
 
-- On raster data cubes, a filter with no match gives `NoDataAvailable` in some
-  processes and an empty result in others (#511).
+- On raster data cubes, `filter_bbox` and `filter_spatial` that keep no pixel
+  give `NoDataAvailable`, because a raster cannot have a width or a height of
+  zero. The other filters follow the openEO specification, as on vector data
+  cubes.
 - `merge_cubes` compares geometries exactly. A geometry that was reprojected
   and back is not equal to the original.
 - `apply_polygon` does not support a text `mask_value`.

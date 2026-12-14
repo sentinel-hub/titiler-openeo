@@ -492,9 +492,9 @@ def test_period_intervals_unsupported_period():
 
 
 def test_aggregate_temporal_period_empty_cube():
-    with pytest.raises(ValueError, match="non-empty"):
-        empty = RasterStack(tasks=[], timestamp_fn=lambda asset: asset["datetime"])
-        aggregate_temporal_period(empty, "month", sum_)
+    """ADR 0016 §2.6: an empty cube stays empty; save_result gives the error."""
+    empty = RasterStack(tasks=[], timestamp_fn=lambda asset: asset["datetime"])
+    assert aggregate_temporal_period(empty, "month", sum_) is empty
 
 
 def _without_stack_metadata(stack: RasterStack) -> RasterStack:
@@ -528,10 +528,15 @@ def test_filter_bbox_reads_grid_from_slice():
     assert img.bounds == (2.0, 2.0, 5.0, 5.0)
 
 
-@pytest.mark.parametrize("dimension", ["t", "bands"])
-def test_filter_labels_no_match_raises(dimension):
+def test_filter_labels_no_match_gives_empty_dimension():
+    """ADR 0016 §2.6: no match is not an error (openEO specification)."""
+
     def never(*args, **kwargs):
         return False
 
-    with pytest.raises(OpenEOException, match="matches the condition"):
-        filter_labels(_daily_stack([1, 2]), never, dimension)
+    stack = _daily_stack([1, 2])
+    assert len(filter_labels(stack, never, "t")) == 0
+    no_bands = filter_labels(stack, never, "bands")
+    assert len(no_bands) == 2
+    assert [img.count for img in no_bands.values()] == [0, 0]
+    assert no_bands.dimension_labels("bands") == []

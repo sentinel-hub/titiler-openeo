@@ -509,7 +509,8 @@ def rename_labels(
 
     kind = label_dimension_type(data, dimension, "rename_labels")
     if not data:
-        raise ValueError("Expected a non-empty data cube")
+        # An empty cube stays empty; save_result gives DataCubeEmpty (ADR 0016 §2.6).
+        return data
 
     if kind == TEMPORAL_TYPE:
         return _rename_temporal_labels(data, source, target)
