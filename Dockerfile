@@ -5,7 +5,7 @@
 # ecosystem moves it. Keep it fresh: the packages below are unpinned and built
 # against Wolfi's current glibc, while this rootfs keeps the glibc it shipped
 # with. A stale digest fails docker/smoke-test.sh.
-FROM cgr.dev/chainguard/wolfi-base:latest@sha256:be019c1c74fe69204a42c4e10bc4d886a49bf5403ffa74374ef7baa408fc9a26 AS base
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:bfabb3bc945076de490603cd5bd0592c5cc1ae32b5f98450816754a08bd0ab3b AS base
 
 # After FROM on purpose: an ARG before the first FROM is only in scope for FROM lines.
 ARG PYTHON_VERSION=3.14
@@ -22,7 +22,7 @@ ENV PYTHONUNBUFFERED=1 \
 RUN apk add --no-cache python-${PYTHON_VERSION} libstdc++ libpq-18
 
 # A stage rather than COPY --from=<image>, because Dependabot only reads FROM lines.
-FROM ghcr.io/astral-sh/uv:0.13.9@sha256:d3b601f0c7b118bc1753febf7c41cc80981df678445e0254284eecf84db79a7d AS uv
+FROM ghcr.io/astral-sh/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027 AS uv
 
 # Build stage
 FROM base AS builder
