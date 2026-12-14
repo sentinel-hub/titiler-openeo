@@ -413,6 +413,27 @@ def _geojson_spatial_extent(
     return bbox, geometries
 
 
+def _validate_tile_buffer(tile_buffer: Any, process_id: str) -> Optional[float]:
+    """Return ``tile_buffer`` as a float, checking it is within the allowed range.
+
+    The buffer is a number of pixels that is read on each side of the output,
+    for every item and band. The maximum is the `max_tile_buffer` setting.
+    """
+    if tile_buffer is None:
+        return None
+    max_tile_buffer = ProcessingSettings().max_tile_buffer
+    try:
+        value = None if isinstance(tile_buffer, bool) else float(tile_buffer)
+    except (TypeError, ValueError):
+        value = None
+    if value is None or not 0 <= value <= max_tile_buffer:
+        raise ProcessParameterInvalid(
+            f"Parameter 'tile_buffer' in process '{process_id}' must be "
+            f"between 0 and {max_tile_buffer} pixels"
+        )
+    return value
+
+
 def _mask_outside_polygons(img: ImageData, polygons: List[Dict[str, Any]]) -> ImageData:
     """Set the pixels whose centre is outside the polygons to no data."""
     outside = compute_cutline_mask(polygons, img.width, img.height, img.bounds, img.crs)
@@ -1315,7 +1336,7 @@ class LoadCollection:
             "dst_crs": output_crs,
             "width": width,
             "height": height,
-            "buffer": float(tile_buffer) if tile_buffer is not None else None,
+            "buffer": tile_buffer,
             # Forwarded by mosaic_reader to `_reader`, which consumes it.
             "reader_cls": self.reader_cls,
         }
@@ -1403,6 +1424,8 @@ class LoadCollection:
             named_parameters: Named parameters for process graph evaluation
             target_crs: Target CRS for output. If None, uses native CRS from source images.
         """
+        tile_buffer = _validate_tile_buffer(tile_buffer, "load_collection")
+
         polygons: Optional[List[Dict[str, Any]]] = None
         if spatial_extent is not None and not isinstance(spatial_extent, BoundingBox):
             spatial_extent, polygons = _geojson_spatial_extent(
@@ -1436,8 +1459,10 @@ class LoadCollection:
         # Check pixel limit before calling _estimate_output_dimensions
         # For test_load_collection_pixel_threshold
         if width and height:
-            width_int = int(width)
-            height_int = int(height)
+            # The tile buffer is read on each side.
+            padding = int(2 * tile_buffer) if tile_buffer else 0
+            width_int = int(width) + padding
+            height_int = int(height) + padding
             pixel_count = width_int * height_int * len(items)
             if pixel_count > processing_settings.max_pixels:
                 raise OutputLimitExceeded(
@@ -1465,6 +1490,7 @@ class LoadCollection:
             target_crs=target_crs,
             reader_cls=self.reader_cls,
             assets=assets,
+            tile_buffer=tile_buffer,
         )
 
         # Extract values from the result
@@ -1714,7 +1740,7 @@ class LoadStac:
             dst_crs=crs,
             width=int(width) if width else width,
             height=int(height) if height else height,
-            buffer=float(tile_buffer) if tile_buffer is not None else tile_buffer,
+            buffer=tile_buffer,
             reader_cls=self.reader_cls,
         )
 
@@ -1766,6 +1792,8 @@ class LoadStac:
             TemporalExtentEmpty: If the temporal extent is empty
             NotImplementedError: If spatial_extent is not provided
         """
+        tile_buffer = _validate_tile_buffer(tile_buffer, "load_stac")
+
         # Validate a GeoJSON extent before any read. A Collection or Catalog
         # gets the GeoJSON itself: load_collection applies it.
         bbox_extent: Optional[BoundingBox] = None
@@ -1833,7 +1861,13 @@ class LoadStac:
 
         # Estimate dimensions based on items and spatial extent
         dimensions = _estimate_output_dimensions(
-            items, bbox_extent, bands, width, height, reader_cls=self.reader_cls
+            items,
+            bbox_extent,
+            bands,
+            width,
+            height,
+            reader_cls=self.reader_cls,
+            tile_buffer=tile_buffer,
         )
 
         # Extract values from the result
@@ -1851,7 +1885,7 @@ class LoadStac:
             dst_crs=output_crs,
             width=int(width) if width else width,
             height=int(height) if height else height,
-            buffer=float(tile_buffer) if tile_buffer is not None else tile_buffer,
+            buffer=tile_buffer,
             reader_cls=self.reader_cls,
         )
         return img

@@ -415,6 +415,9 @@ class ProcessingSettings(BaseSettings):
     # Maximum allowed pixel count (width * height) for image processing
     max_pixels: int = 100_000_000  # 100 million pixels default
     max_items: int = 20
+    # Maximum `tile_buffer` of `load_collection` and `load_stac`, in pixels.
+    # The buffer is added on each side of every read, so it has a limit.
+    max_tile_buffer: int = Field(default=64, ge=0)
 
     # Maximum number of geometries that a process can make or load in a vector
     # data cube. A noisy raster can give one polygon for each pixel in

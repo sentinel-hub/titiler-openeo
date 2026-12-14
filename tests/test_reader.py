@@ -305,6 +305,13 @@ def test_check_pixel_limit():
         width_int, height_int, 2, 1
     )  # Should not raise error for 0 pixels
 
+    # A tile buffer is read on each side: 10000x10000 is the limit for 1 item
+    _check_pixel_limit(10000, 10000, 1, 1)
+    _check_pixel_limit(10000, 10000, 1, 1, tile_buffer=0)
+    with pytest.raises(OutputLimitExceeded) as exc_info:
+        _check_pixel_limit(10000, 10000, 1, 1, tile_buffer=16)
+    assert "10032x10032 pixels" in str(exc_info.value)
+
 
 def test_multiple_items_resolution(complex_stac_items):
     """Test resolution handling with multiple items."""
