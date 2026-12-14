@@ -215,9 +215,20 @@ class TestAggregateSpatialCube:
                 "coordinates": [[[0, 0], [0.2, 0], [0.2, 0.2], [0, 0.2], [0, 0]]],
             },
             {"type": "Polygon", "coordinates": []},
+            {
+                "type": "GeometryCollection",
+                "geometries": [
+                    {
+                        "type": "Polygon",
+                        "coordinates": [
+                            [[0, 0], [0.2, 0], [0.2, 0.2], [0, 0.2], [0, 0]]
+                        ],
+                    }
+                ],
+            },
             None,
         ],
-        ids=["outside", "no-center", "empty", "null"],
+        ids=["outside", "no-center", "empty", "collection-no-center", "null"],
     )
     def test_uncovered_geometry_keeps_its_index(self, geometry):
         """A missing result must not shift the next feature in JSON or CSV."""
@@ -273,6 +284,85 @@ class TestAggregateSpatialCube:
         }
         assert cube.values.shape == (1, 1, 2, 3)
         assert cube.values.mask.all()
+
+    @pytest.mark.parametrize(
+        "geometry",
+        [
+            {
+                "type": "Polygon",
+                "coordinates": [[[0.5, 0], [0.8, 0], [0.8, 1], [0.5, 1], [0.5, 0]]],
+            },
+            {
+                "type": "Polygon",
+                "coordinates": [[[0.2, 0], [0.5, 0], [0.5, 1], [0.2, 1], [0.2, 0]]],
+            },
+            {
+                "type": "Polygon",
+                "coordinates": [[[0, 0.5], [1, 0.5], [1, 0.8], [0, 0.8], [0, 0.5]]],
+            },
+            {
+                "type": "Polygon",
+                "coordinates": [[[0, 0.2], [1, 0.2], [1, 0.5], [0, 0.5], [0, 0.2]]],
+            },
+            {
+                "type": "GeometryCollection",
+                "geometries": [
+                    {
+                        "type": "Polygon",
+                        "coordinates": [
+                            [[0.5, 0], [0.8, 0], [0.8, 1], [0.5, 1], [0.5, 0]]
+                        ],
+                    }
+                ],
+            },
+        ],
+        ids=["left-edge", "right-edge", "bottom-edge", "top-edge", "collection-edge"],
+    )
+    def test_polygon_boundary_pixel_center_is_included(self, geometry):
+        """A polygon whose boundary intersects a pixel center covers that pixel."""
+        cube = aggregate_spatial(
+            data=_stack(1.0, 2.0),
+            geometries=geometry,
+            reducer=_mean,
+        )
+        assert cube.values.tolist() == [[1.0, 2.0]]
+
+    def test_geometry_collection_mixed_polygon_and_point(self):
+        """A GeometryCollection applies polygon and point rules to each member."""
+        tiny = {
+            "type": "Polygon",
+            "coordinates": [[[0, 0], [0.2, 0], [0.2, 0.2], [0, 0.2], [0, 0]]],
+        }
+        point = {"type": "Point", "coordinates": [0.9, 0.9]}
+        collection = {"type": "GeometryCollection", "geometries": [tiny, point]}
+        cube = aggregate_spatial(
+            data=_stack(1.0, 2.0),
+            geometries=collection,
+            reducer=_mean,
+        )
+        assert cube.values.tolist() == [[1.0, 2.0]]
+
+    def test_points_on_polygon_boundary_fallback(self):
+        """Pure-NumPy boundary fallback matches pixel centers on polygon edges."""
+        from titiler.openeo.processes.implementations.geometry_grid import (
+            _points_on_polygon_boundary,
+        )
+
+        left_edge = {
+            "type": "Polygon",
+            "coordinates": [[[0.5, 0], [0.8, 0], [0.8, 1], [0.5, 1], [0.5, 0]]],
+        }
+        tiny = {
+            "type": "Polygon",
+            "coordinates": [[[0, 0], [0.2, 0], [0.2, 0.2], [0, 0.2], [0, 0]]],
+        }
+        xs = np.array([0.5, 1.5])
+        ys = np.array([0.5, 0.5])
+        assert _points_on_polygon_boundary(xs, ys, [left_edge]).tolist() == [
+            True,
+            False,
+        ]
+        assert _points_on_polygon_boundary(xs, ys, [tiny]).tolist() == [False, False]
 
     def test_integer_result_stays_integer_in_json(self):
         """Each result keeps its type: a count is written as 4, not 4.0."""

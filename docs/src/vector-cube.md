@@ -77,7 +77,7 @@ in the openEO Python client (`DataCube.raster_to_vector()`,
 | `mask_polygon` | A vector data cube is accepted as the mask. |
 
 `aggregate_spatial` keeps the input order and properties of all geometries.
-A polygon covers a pixel if it contains the pixel center. On dates when a
+A polygon covers a pixel if it intersects the pixel center. On dates when a
 geometry covers no pixels, its values are null (empty cells in CSV). This
 keeps `feature_index` aligned with the input, even for empty geometries and
 geometries outside the raster.

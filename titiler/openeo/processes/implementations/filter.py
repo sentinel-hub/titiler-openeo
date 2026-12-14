@@ -325,7 +325,7 @@ def filter_spatial(
 ) -> RasterStack:
     """Limit a raster data cube to the pixels of geometries.
 
-    A polygon keeps the pixels whose center is in the polygon. A point keeps
+    A polygon keeps the pixels whose center intersects the polygon. A point keeps
     the pixel that contains it, a line the pixels that it crosses. The cube
     is cropped to the smallest window that holds the kept pixels; the other
     pixels of the window have no data.

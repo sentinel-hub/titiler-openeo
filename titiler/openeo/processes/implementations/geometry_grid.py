@@ -4,12 +4,12 @@ Helpers for the processes that take a raster data cube and geometries:
 `filter_spatial`, `apply_polygon` and `vector_to_raster`.
 """
 
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
 
 import numpy
 from rasterio.crs import CRS
 from rasterio.features import rasterize
-from rasterio.transform import Affine, from_bounds
+from rasterio.transform import Affine, from_bounds, xy
 
 from ...errors import ProcessParameterInvalid
 from .data_model import RasterStack
@@ -71,32 +71,125 @@ def geometries_on_grid(cube: VectorCube, grid: Grid) -> List[Optional[Dict[str, 
     ]
 
 
+def _iter_atomic_geometries(geometry: Dict[str, Any]) -> Iterator[Dict[str, Any]]:
+    """Yield non-empty constituent geometries, flattening GeometryCollections."""
+    if geometry["type"] == "GeometryCollection":
+        for member in geometry.get("geometries", ()):
+            if not is_empty_geometry(member):
+                yield from _iter_atomic_geometries(member)
+    elif not is_empty_geometry(geometry):
+        yield geometry
+
+
+def _iter_polygon_rings(geometry: Dict[str, Any]) -> Iterator[Any]:
+    """Yield coordinate rings of a Polygon or MultiPolygon GeoJSON dict."""
+    if geometry["type"] == "Polygon":
+        yield from geometry.get("coordinates", ())
+    elif geometry["type"] == "MultiPolygon":
+        for polygon in geometry.get("coordinates", ()):
+            yield from polygon
+
+
+def _points_on_polygon_boundary(
+    xs: numpy.ndarray, ys: numpy.ndarray, geometries: List[Dict[str, Any]]
+) -> numpy.ndarray:
+    """Return True for each (x, y) point lying on any ring segment."""
+    hit = numpy.zeros(xs.shape, dtype=bool)
+    for geometry in geometries:
+        for ring in _iter_polygon_rings(geometry):
+            if len(ring) < 2:
+                continue
+            coords = numpy.asarray(ring, dtype=float)
+            for idx in range(len(coords) - 1):
+                x1, y1 = coords[idx, 0], coords[idx, 1]
+                x2, y2 = coords[idx + 1, 0], coords[idx + 1, 1]
+                in_bbox = (
+                    (xs >= min(x1, x2))
+                    & (xs <= max(x1, x2))
+                    & (ys >= min(y1, y2))
+                    & (ys <= max(y1, y2))
+                )
+                cross = (xs - x1) * (y2 - y1) - (ys - y1) * (x2 - x1)
+                hit |= in_bbox & (cross == 0.0)
+    return hit
+
+
+def _centers_intersect_polygons(
+    xs: numpy.ndarray, ys: numpy.ndarray, geometries: List[Dict[str, Any]]
+) -> numpy.ndarray:
+    """Return True for each (x, y) pixel center intersecting any area geometry."""
+    try:
+        import shapely
+        from shapely.geometry import shape
+    except ImportError:
+        return _points_on_polygon_boundary(xs, ys, geometries)
+
+    points = shapely.points(xs, ys)
+    hit = numpy.zeros(xs.shape, dtype=bool)
+    for geometry in geometries:
+        polygon = shape(geometry)
+        shapely.prepare(polygon)
+        hit |= shapely.intersects(polygon, points)
+    return hit
+
+
 def geometry_pixels(cube: VectorCube, grid: Grid) -> numpy.ndarray:
     """Return the pixels that the geometries cover, as a boolean array.
 
-    openEO `filter_spatial`: a polygon covers a pixel if the pixel center is in
-    the polygon. A point covers the pixel that contains it, a line covers the
-    pixels that it crosses.
+    openEO `filter_spatial` / `aggregate_spatial`: a polygon covers a pixel if
+    the pixel center intersects the polygon (including its boundary). A point
+    covers the pixel that contains it, a line covers the pixels that it crosses.
     """
     width, height, _, _ = grid
     transform = grid_transform(grid)
     covered = numpy.zeros((height, width), dtype=bool)
-    geometries = [g for g in geometries_on_grid(cube, grid) if g is not None]
-    for all_touched in (False, True):
-        shapes = [
-            (geometry, 1)
-            for geometry in geometries
-            if (geometry["type"] in AREA_TYPES) != all_touched
-        ]
-        if shapes:
-            covered |= rasterize(
-                shapes,
-                out_shape=(height, width),
-                transform=transform,
-                fill=0,
-                dtype="uint8",
-                all_touched=all_touched,
-            ).astype(bool)
+    geometries = [
+        atomic
+        for g in geometries_on_grid(cube, grid)
+        if g is not None
+        for atomic in _iter_atomic_geometries(g)
+    ]
+
+    area_geometries = [g for g in geometries if g["type"] in AREA_TYPES]
+    if area_geometries:
+        area_shapes = [(geometry, 1) for geometry in area_geometries]
+        inside = rasterize(
+            area_shapes,
+            out_shape=(height, width),
+            transform=transform,
+            fill=0,
+            dtype="uint8",
+            all_touched=False,
+        ).astype(bool)
+        touched = rasterize(
+            area_shapes,
+            out_shape=(height, width),
+            transform=transform,
+            fill=0,
+            dtype="uint8",
+            all_touched=True,
+        ).astype(bool)
+        candidates = touched & ~inside
+        if numpy.any(candidates):
+            rows, cols = numpy.nonzero(candidates)
+            xs, ys = xy(transform, rows, cols, offset="center")
+            xs_arr = numpy.asarray(xs, dtype=float)
+            ys_arr = numpy.asarray(ys, dtype=float)
+            on_boundary = _centers_intersect_polygons(xs_arr, ys_arr, area_geometries)
+            inside[rows[on_boundary], cols[on_boundary]] = True
+        covered |= inside
+
+    non_area_shapes = [(g, 1) for g in geometries if g["type"] not in AREA_TYPES]
+    if non_area_shapes:
+        covered |= rasterize(
+            non_area_shapes,
+            out_shape=(height, width),
+            transform=transform,
+            fill=0,
+            dtype="uint8",
+            all_touched=True,
+        ).astype(bool)
+
     return covered
 
 
